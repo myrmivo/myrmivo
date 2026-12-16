@@ -13,6 +13,7 @@ const env = {
   MYRMIVO_NO_BROWSER: '1',
 }
 const read = (file) => readFileSync(file, 'utf8')
+const sourceVersion = JSON.parse(read('client/package.json')).version
 function build(version) {
   const base = mkdtempSync(home + '/build-')
   execFileSync('tar', ['xf', process.argv[2], '-C', base])
@@ -23,7 +24,7 @@ function build(version) {
       file,
       read(file)
         .replaceAll('127.0.0.1:17891', '127.0.0.1:17941')
-        .replaceAll('version: "0.1.0"', 'version: "' + version + '"')
+        .replaceAll('version: "' + sourceVersion + '"', 'version: "' + version + '"')
         .replace('  app:\n', '  app:\n    labels: ["test.release=' + version + '"]\n'),
     )
   }
@@ -33,7 +34,10 @@ const prior = build('0.0.9'),
   next = build('0.1.0'),
   bad = build('0.1.1')
 const invalid = bad.replace('dist/cli.mjs', 'compose.yaml')
-writeFileSync(invalid, read(invalid).replace('myrmivo-dev:0.1.0', 'myrmivo-dev:0.0.999999'))
+writeFileSync(
+  invalid,
+  read(invalid).replace('myrmivo-dev:' + sourceVersion, 'myrmivo-dev:0.0.999999'),
+)
 function run(file, ...args) {
   return JSON.parse(
     execFileSync(process.execPath, [file, ...args], { env, encoding: 'utf8', stdio: 'pipe' }),

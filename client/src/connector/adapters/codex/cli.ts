@@ -1,3 +1,4 @@
+import pkg from '../../../../package.json' with { type: 'json' }
 import { loadedThreads } from './loaded.js'
 import { ownedSection } from '../../../ipc/config.js'
 import WebSocket from 'ws'
@@ -139,7 +140,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
     })
     await once(stream, 'open')
     await rpc('initialize', {
-      clientInfo: { name: 'myrmivo', title: 'Myrmivo', version: '0.1.0' },
+      clientInfo: { name: 'myrmivo', title: 'Myrmivo', version: pkg.version },
       capabilities: { experimentalApi: true },
     })
     stream.send(JSON.stringify({ method: 'initialized' }))

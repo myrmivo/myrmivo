@@ -1,3 +1,4 @@
+import pkg from '../../../package.json' with { type: 'json' }
 import { createServer } from 'node:http'
 import { timingSafeEqual, randomUUID } from 'node:crypto'
 import { Proofs, type Event, type Metadata } from '../identity/codex.ts'
@@ -126,7 +127,7 @@ export function endpoint(
           result = {
             protocolVersion: '2025-06-18',
             capabilities: { tools: {} },
-            serverInfo: { name: 'myrmivo', version: '0.1.0' },
+            serverInfo: { name: 'myrmivo', version: pkg.version },
           }
           break
         case 'tools/list':
