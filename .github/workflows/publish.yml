@@ -1,0 +1,69 @@
+name: Publish tested npm archive
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful release candidate run ID
+        required: true
+        type: string
+      publish:
+        description: Publish to npm after verification (leave off for a dry run)
+        type: boolean
+        default: false
+      package:
+        description: Package to publish
+        type: choice
+        required: true
+        options:
+          - myrmivo-dev
+          - myrmivo
+permissions:
+  actions: read
+  contents: read
+  id-token: write
+concurrency:
+  group: npm-${{ inputs.package }}
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+      - name: Fetch and verify the tested archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ inputs.run_id }}
+          PACKAGE: ${{ inputs.package }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/actions/runs/$RUN" > run.json
+          jq -e '.path == ".github/workflows/candidate.yml" and .event == "push" and .conclusion == "success" and .head_repository.full_name == env.GH_REPO' run.json
+          tag=$(jq -r .head_branch run.json)
+          case "$PACKAGE" in
+            myrmivo-dev) prefix=dev-v ;;
+            myrmivo) prefix=v ;;
+            *) exit 1 ;;
+          esac
+          version=${tag#"$prefix"}
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$tag" == "$prefix$version" ]]
+          sha=$(jq -r .head_sha run.json)
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$sha"
+          gh run download "$RUN" --name local-candidate --dir candidate
+          cd candidate
+          archive="$PACKAGE-$version.tgz"
+          test "$(sha256sum "$archive")" = "$(cat checksums.txt)"
+          tar -xOf "$archive" package/package.json | jq -e --arg v "$version" --arg sha "$sha" '
+            .name == env.PACKAGE and .version == $v and .myrmivo.ref == $sha and
+            .repository.url == ("git+https://github.com/" + env.GH_REPO + ".git")'
+          echo "ARCHIVE=candidate/$archive" >> "$GITHUB_ENV"
+      - name: Test publishing without uploading
+        if: ${{ !inputs.publish }}
+        run: npm publish "./$ARCHIVE" --dry-run --access public --tag latest --ignore-scripts --registry=https://registry.npmjs.org/
+      - name: Publish without a stored npm token
+        if: inputs.publish
+        run: npm publish "./$ARCHIVE" --access public --tag latest --ignore-scripts --registry=https://registry.npmjs.org/
