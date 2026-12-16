@@ -6,8 +6,7 @@ import { once } from 'node:events'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { realpathSync, lstatSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import { canWake, startTurn } from './wake.js'
 import { connection } from '../../server/connection.js'
 import { endpoint } from '../../mcp/server.js'
 import { dispatch } from '../../delivery/dispatch.js'
@@ -76,7 +75,6 @@ export async function testCLI(home: string, journal: Journal, token: string) {
       ws?.send(JSON.stringify({ id, method, params }))
     })
   }
-  let sock = configuredSocket
   async function attach() {
     const uid = process.getuid?.()
     const entry = lstatSync(configuredSocket, { throwIfNoEntry: false })
@@ -92,8 +90,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
     }
     const stat = lstatSync(resolved, { throwIfNoEntry: false })
     if (!stat?.isSocket() || stat.uid !== uid) return
-    sock = resolved
-    const stream = new WebSocket('ws+unix://' + sock + ':/', { handshakeTimeout: 2000 })
+    const stream = new WebSocket('ws+unix://' + resolved + ':/', { handshakeTimeout: 2000 })
     ws = stream
     stream.on('error', () => stream.terminate())
     stream.on('close', () => {
@@ -208,19 +205,12 @@ export async function testCLI(home: string, journal: Journal, token: string) {
         attempt: offer.attempt,
         expires: Date.parse(offer.expires_at),
       }
+      if (!(await canWake(rpc, id).catch(() => false))) continue
       const outcome = await dispatch(
         journal,
         item,
-        () => ({ ...item, online: connected && !stopped, busy: false }),
+        () => ({ ...item, online: connected && !stopped && bindings.get(id) === id, busy: false }),
         async () => {
-          const latest = await read(id)
-          if (
-            stopped ||
-            latest.id !== id ||
-            latest.status.type !== 'idle' ||
-            Date.now() >= item.expires
-          )
-            return 'uncertain'
           const marker = '[Myrmivo receipt ' + randomUUID() + ']'
           const message =
             marker +
@@ -237,14 +227,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
             }
           })
           try {
-            await promisify(execFile)(
-              'codex',
-              ['queue', '--remote', 'unix://' + sock, '--thread', id, '--message', message],
-              {
-                env: { HOME: home, PATH: process.env.PATH, CODEX_HOME: profile },
-                timeout: 5000,
-              },
-            )
+            await startTurn(rpc, id, offer.message_id, message)
             const consumed = await Promise.race([
               receipt,
               new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5000)),

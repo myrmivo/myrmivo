@@ -1,3 +1,4 @@
+import { offerPermissions } from './permissions.js'
 import { resumeTarget } from './resume.js'
 import pkg from '../../../package.json' with { type: 'json' }
 import { spawn } from 'node:child_process'
@@ -56,6 +57,7 @@ export async function launch(client: 'claude' | 'codex', resume?: string) {
     console.error('Keep the original Codex terminal open while using this session.')
     return interactive(args)
   }
+  await offerPermissions(home)
   const app = spawn(client, ['--no-daemon', 'app-server', '--listen', address], {
     cwd,
     env,

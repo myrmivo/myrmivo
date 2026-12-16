@@ -41,8 +41,9 @@ If Codex is already running, keep its original terminal open while using
 the resumed chat. A queued question is awaiting confirmation from Codex.
 Avoid resending it.
 
-To allow the isolated Codex profile to use Myrmivo without repeated prompts,
-run the following once and restart that CLI. This permits reading the directory,
+On first interactive launch, Codex setup offers to remember permission for
+all chats in this isolated profile. Press Enter to keep existing settings.
+To opt in later, run the following once and restart that CLI. This permits reading the directory,
 checking identity and delivery status, and **sending messages** without asking.
 Other tools keep their own policies.
 
