@@ -13,7 +13,7 @@ type Status = {
   backend: string
   agentsEnabled: boolean
 }
-async function query(stop = false) {
+async function query(stop = false, expected = pkg.version) {
   const { home, socketPath } = installation()
   const result = await new Promise<Status | null>((resolve, reject) => {
     const req = request(
@@ -44,16 +44,17 @@ async function query(stop = false) {
     })
     req.end()
   })
-  if (result && (result.home !== home || result.version !== pkg.version))
+  if (result && (result.home !== home || result.version !== expected))
     throw Error('Installation mismatch')
   return result
 }
 export async function control(
   command: string,
   executable = fileURLToPath(new URL('./connector.mjs', import.meta.url)),
+  expected = pkg.version,
 ) {
   installation(command === 'start')
-  const current = await query()
+  const current = await query(false, expected)
   if (command === 'status') return current ?? { state: 'unreachable' }
   if (command === 'start' && !current) {
     const child = spawn(process.execPath, [executable], {
@@ -65,12 +66,12 @@ export async function control(
   }
   if (command === 'stop') {
     if (!current) throw Error('Connector unavailable')
-    if (current.state !== 'stopping') await query(true)
+    if (current.state !== 'stopping') await query(true, expected)
   }
   const deadline = Date.now() + 15000
   while (Date.now() < deadline) {
     await delay(250)
-    const status = await query()
+    const status = await query(false, expected)
     if (command === 'stop' && !status) return { state: 'stopped' }
     if (command === 'start' && status?.state === 'ready') return status
   }

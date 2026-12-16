@@ -31,10 +31,10 @@ async function run() {
     await managedStop()
     return { state: 'stopped' }
   }
-  if (!command) {
-    const activate = stage()
-    if (managed) return managedStart(activate, () => integrations('install'))
-    activate()
+  if (!command || (managed && command === 'start')) {
+    const release = stage()
+    if (managed) return managedStart(release, () => integrations('install'))
+    release.activate()
     integrations('install')
     return control('start', process.env.MYRMIVO_HOME + '/current/connector.mjs')
   }

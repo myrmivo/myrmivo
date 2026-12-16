@@ -1,5 +1,7 @@
 import {
   chmodSync,
+  readdirSync,
+  rmdirSync,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -69,7 +71,9 @@ export function stage() {
     if (!readFileSync(source(file)).equals(readFileSync(join(target, file))))
       throw Error('Version contents differ')
   }
-  return () => {
+  function activate() {
+    const selected = ownedLink(current, versionPattern)
+    if (selected !== prior && selected !== version) throw Error('Installation changed during setup')
     if (prior !== version) {
       const next = join(home, '.next-' + randomUUID())
       symlinkSync(version, next)
@@ -82,6 +86,35 @@ export function stage() {
         if (!ownedLink(entry, cliPattern)) throw e
       }
     }
+  }
+  function prune() {
+    const versions = join(home, 'versions')
+    for (const dir of readdirSync(versions, { withFileTypes: true })) {
+      const candidate = 'versions/' + dir.name
+      if (
+        !dir.isDirectory() ||
+        !versionPattern.test(candidate) ||
+        candidate.localeCompare(version, 'en', { numeric: true }) >= 0
+      )
+        continue
+      if (ownedLink(current, versionPattern) !== version)
+        throw Error('Installation changed during cleanup')
+      const old = join(home, candidate)
+      if (!lstatSync(join(old, 'native'), { throwIfNoEntry: false })?.isDirectory()) continue
+      if (!sources.every((file) => lstatSync(join(old, file), { throwIfNoEntry: false })?.isFile()))
+        continue
+      if (readdirSync(old).length !== 5 || readdirSync(join(old, 'native')).length !== 2) continue
+      for (const file of sources) unlinkSync(join(old, file))
+      rmdirSync(join(old, 'native'))
+      rmdirSync(old)
+    }
+  }
+  return {
+    activate,
+    prune,
+    target,
+    previous: prior?.slice('versions/'.length),
+    version: pkg.version,
   }
 }
 

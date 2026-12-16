@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
+	"fmt"
+	"github.com/jackc/pgx/v5/pgconn"
 	"io/fs"
 
 	"github.com/pressly/goose/v3"
@@ -41,4 +44,22 @@ func Apply(ctx context.Context, db *sql.DB) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// Diagnostic excludes SQL, credentials, and row contents from startup logs.
+func Diagnostic(err error) string {
+	message := "database migration failed"
+	var partial *goose.PartialError
+	if errors.As(err, &partial) && partial.Failed != nil && partial.Failed.Source != nil {
+		message += fmt.Sprintf(" version=%d", partial.Failed.Source.Version)
+		err = partial.Err
+	}
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		message += " SQLSTATE=" + pg.Code
+		if pg.Code == "42P07" {
+			message += " duplicate relation"
+		}
+	}
+	return message
 }

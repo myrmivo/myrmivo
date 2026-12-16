@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/labstack/echo/v5"
 	"github.com/myrmivo/myrmivo/server/internal/app/api/client"
@@ -28,7 +29,7 @@ func main() {
 	}
 	defer db.Close()
 	if err = migrations.Apply(ctx, db); err != nil {
-		xlog.Errorf(ctx, "database migration failed")
+		fmt.Fprintln(os.Stderr, migrations.Diagnostic(err))
 		os.Exit(1)
 	}
 	s := server.New(server.Config{Name: "myrmivo", Host: "0.0.0.0", Port: 8080})

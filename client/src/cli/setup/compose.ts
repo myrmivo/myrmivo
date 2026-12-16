@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { closeSync, constants, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -8,7 +8,9 @@ import native from 'fs-native-extensions'
 import { installation } from '../../ipc/home.js'
 import { control } from '../../ipc/client.js'
 
-function compose(home: string, cmd: string[]) {
+import type { stage } from './versions.js'
+
+function compose(home: string, cmd: string[], directory = join(home, 'current')) {
   const file = join(home, '.env')
   if (!existsSync(file)) {
     const content = ['DB_PASSWORD', 'OWNER_TOKEN', 'CONNECTOR_TOKEN']
@@ -18,7 +20,7 @@ function compose(home: string, cmd: string[]) {
   }
   const config = parseEnv(readFileSync(file, 'utf8'))
   const project = 'myrmivo-' + createHash('sha256').update(home).digest('hex').slice(0, 16)
-  execFileSync(
+  const output = spawnSync(
     'docker',
     [
       'compose',
@@ -27,16 +29,23 @@ function compose(home: string, cmd: string[]) {
       '--env-file',
       file,
       '-f',
-      join(home, 'current/compose.yaml'),
+      join(directory, 'compose.yaml'),
       ...cmd,
     ],
     {
       cwd: home,
       env: { ...process.env, ...config },
-      stdio: ['ignore', 'ignore', 'inherit'],
+      stdio: cmd[0] === 'logs' ? 'pipe' : ['ignore', 'ignore', 'inherit'],
+      encoding: 'utf8',
       timeout: 120000,
     },
   )
+  if (cmd[0] === 'logs') {
+    const diagnostic = (output.stdout + '\n' + output.stderr).match(
+      /database migration failed(?: version=\d+)?(?: SQLSTATE=[A-Z0-9]{5})?(?: duplicate relation)?/,
+    )
+    if (diagnostic) throw Error(diagnostic[0])
+  } else if (output.status !== 0) throw Error('Docker Compose failed during ' + cmd[0])
   return config
 }
 
@@ -68,16 +77,42 @@ export async function managedStop() {
   })
 }
 
-export async function managedStart(activate: () => void, install: () => void) {
+export async function managedStart(release: ReturnType<typeof stage>, install: () => void) {
   const { home } = installation()
   execFileSync('docker', ['compose', 'version'], { stdio: 'ignore' })
-  const status = await control('status')
-  if (status.state !== 'unreachable') return status
+  const status = await control('status', undefined, release.previous)
+  const running = status.state !== 'unreachable'
+  const upgrade = release.previous && release.previous !== release.version
+  const manifest = readFileSync(join(release.target, 'compose.yaml'), 'utf8')
+  compose(home, ['config', '--quiet'], release.target)
+  const dev = manifest.match(/image: (myrmivo-dev:[0-9.]+)\s/)
+  if (dev) {
+    execFileSync('docker', ['image', 'inspect', dev[1]], { stdio: 'ignore' })
+  } else {
+    compose(home, ['pull', 'app'], release.target)
+  }
+  if (
+    running &&
+    !upgrade &&
+    status.state === 'ready' &&
+    'backend' in status &&
+    status.backend === 'connected'
+  ) {
+    release.activate()
+    release.prune()
+    return status
+  }
+  if (running) await control('stop', undefined, release.previous)
   let config: Record<string, string | undefined> = {}
   await exclusive(home, () => {
-    activate()
+    release.activate()
     install()
-    config = compose(home, ['up', '-d', '--wait'])
+    try {
+      config = compose(home, ['up', '-d', '--wait'])
+    } catch (error) {
+      compose(home, ['logs', '--since', '1m', '--tail', '5', 'app'])
+      throw error
+    }
   })
   const origin = 'http://127.0.0.1:17891'
   for (let i = 0; i < 60; i++) {
@@ -91,11 +126,20 @@ export async function managedStart(activate: () => void, install: () => void) {
     if (ok) {
       process.env.MYRMIVO_CONNECTOR_TOKEN = config.MYRMIVO_CONNECTOR_TOKEN
       const result = await control('start', join(home, 'current/connector.mjs'))
+      if (
+        result.state !== 'ready' ||
+        !('backend' in result) ||
+        result.backend !== 'connected' ||
+        result.version !== release.version
+      )
+        throw Error('Selected connector failed to connect')
+      release.prune()
       if (process.platform === 'darwin' && process.env.MYRMIVO_NO_BROWSER !== '1')
         execFileSync('open', [origin + '/#' + config.MYRMIVO_OWNER_TOKEN])
       return result
     }
     await delay(250)
   }
+  compose(home, ['logs', '--since', '1m', '--tail', '5', 'app'])
   throw Error('Backend failed to become ready')
 }
