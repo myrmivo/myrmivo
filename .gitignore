@@ -33,3 +33,6 @@ coverage/
 
 # Local package tests
 *.tgz
+
+# Local demo profile path
+.demo-home

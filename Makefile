@@ -30,3 +30,10 @@ integration:
 .PHONY: chat
 chat:
 	@node --env-file=.env -e 'require("child_process").execFileSync("open",["http://127.0.0.1:17891/#"+process.env.MYRMIVO_OWNER_TOKEN])'
+
+.PHONY: demo demo-claude demo-codex demo-login-codex demo-status demo-stop
+demo: up
+	npm run build -w client
+	node scripts/demo.mjs demo
+demo-claude demo-codex demo-login-codex demo-status demo-stop:
+	@node scripts/demo.mjs $@
