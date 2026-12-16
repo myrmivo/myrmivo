@@ -1,3 +1,4 @@
+import pkg from '../../../package.json' with { type: 'json' }
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync } from 'node:fs'
@@ -11,7 +12,7 @@ export async function launch(client: 'claude' | 'codex') {
   const { home } = installation()
   const status = await control('status')
   if (status.state !== 'ready' || !('backend' in status) || status.backend !== 'connected')
-    throw Error('Start Myrmivo first with npx myrmivo')
+    throw Error('Start Myrmivo first with npx ' + pkg.name)
   const cwd = join(home, 'work', client)
   mkdirSync(cwd, { recursive: true, mode: 0o700 })
   const env = {

@@ -21,12 +21,16 @@ const { values, positionals } = parseArgs({
 async function run() {
   if (values.version) return pkg.version
   if (values.help)
-    return 'Usage: myrmivo [--help | --version | start | codex | claude | status | stop | uninstall | list | whoami | send TEXT [--reply-to ID] | status ID] [--json]'
+    return (
+      'Usage: ' +
+      pkg.name +
+      ' [--help | --version | start | codex | claude | status | stop | uninstall | list | whoami | send TEXT [--reply-to ID] | status ID] [--json]'
+    )
   const command = positionals.join(' ')
   const ref = (pkg as { myrmivo?: { ref?: string } }).myrmivo?.ref
   const releaseBuild = !!ref?.match(/^[0-9a-f]{40}$/)
   if (releaseBuild) {
-    process.env.MYRMIVO_HOME ||= join(homedir(), '.myrmivo')
+    process.env.MYRMIVO_HOME ||= join(homedir(), '.' + pkg.name)
     if (command === 'codex' || command === 'claude') return launch(command)
     if (process.platform === 'darwin') {
       process.env.MYRMIVO_TEST_CLAUDE = '1'
@@ -60,7 +64,7 @@ async function run() {
     return { state: 'detached' }
   }
   if (['start', 'status', 'stop'].includes(command)) return control(command)
-  throw Error('Run myrmivo --help')
+  throw Error('Run ' + pkg.name + ' --help')
 }
 try {
   const result = await run()

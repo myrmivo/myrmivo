@@ -1,7 +1,7 @@
 name: Prepare release candidate
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', 'dev-v*']
 permissions:
   contents: read
 jobs:
@@ -19,9 +19,12 @@ jobs:
           node-version: '26'
       - run: |
           version=$(node -p "require('./client/package.json').version")
-          test "$GITHUB_REF_NAME" = "v$version"
           npm ci
-          sh scripts/package-release.sh
+          case "$GITHUB_REF_NAME" in
+            "v$version") sh scripts/package-release.sh stable ;;
+            "dev-v$version") sh scripts/package-release.sh dev ;;
+            *) exit 1 ;;
+          esac
           sha256sum *.tgz > checksums.txt
       - uses: actions/upload-artifact@v4
         with:
@@ -32,4 +35,6 @@ jobs:
       - name: Verify the packed client with anonymous Docker access
         run: |
           export DOCKER_CONFIG="$(mktemp -d)"
-          node tests/e2e/compose.mjs myrmivo-*.tgz --release
+          for archive in myrmivo-*.tgz; do
+            node tests/e2e/compose.mjs "$archive" --release
+          done
