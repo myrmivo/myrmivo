@@ -6,6 +6,11 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 const home = mkdtempSync('/private/tmp/myr-codex-')
 const env = { HOME: home, PATH: process.env.PATH, CODEX_HOME: home + '/codex' }
+const shared = process.argv.includes('--daemon')
+const socket =
+  home + (shared ? '/codex/app-server-control/app-server-control.sock' : '/run/codex.sock')
+const daemon = (command) =>
+  execFileSync('codex', ['app-server', 'daemon', command], { cwd: home, env, encoding: 'utf8' })
 const run = (command) =>
   JSON.parse(
     execFileSync(process.execPath, ['client/dist/cli.mjs', ...(command ? [command] : [])], {
@@ -14,18 +19,31 @@ const run = (command) =>
         ...env,
         MYRMIVO_HOME: home,
         MYRMIVO_TEST_CODEX: '1',
+        MYRMIVO_TEST_CODEX_DAEMON: shared ? '1' : '0',
         MYRMIVO_TEST_SKILL: process.cwd() + '/skills/myrmivo',
         MYRMIVO_CONNECTOR_TOKEN: process.env.MYRMIVO_CONNECTOR_TOKEN,
       },
     }),
   )
 assert.equal(run().state, 'ready')
-const app = spawn(
-  'codex',
-  ['--no-daemon', 'app-server', '--listen', 'unix://' + home + '/run/codex.sock'],
-  { cwd: home, env, stdio: 'ignore' },
-)
+const app = shared
+  ? null
+  : spawn(
+      'codex',
+      ['--no-daemon', 'app-server', '--listen', 'unix://' + home + '/run/codex.sock'],
+      { cwd: home, env, stdio: 'ignore' },
+    )
+let started = false
 try {
+  if (shared) {
+    assert.throws(
+      () => daemon('version'),
+      (error) => error.stderr.includes(socket) && error.stderr.includes('No such file'),
+    )
+    daemon('start')
+    started = true
+    console.log(daemon('version'))
+  }
   for (let i = 0; i < 30; i++) {
     await delay(500)
     const status = run('status')
@@ -36,7 +54,7 @@ try {
     }
     if (i === 29) throw Error('App server unavailable')
   }
-  const peer = new WebSocket('ws+unix://' + home + '/run/codex.sock:/')
+  const peer = new WebSocket('ws+unix://' + socket + ':/')
   await once(peer, 'open')
   let seq = 0
   async function rpc(method, params) {
@@ -63,20 +81,32 @@ try {
     const tools = await rpc('mcpServerStatus/list', {})
     const entry = tools.data.find((x) => x.name === 'myrmivo')
     assert.ok(entry)
-    console.log('MCP catalog', Object.keys(entry.tools))
+    assert.deepEqual(Object.keys(entry.tools).sort(), ['list', 'send', 'status', 'whoami'])
+    await rpc('thread/start', { cwd: home, ephemeral: true, sandbox: 'workspace-write' })
     const { thread } = await rpc('thread/start', {
       cwd: home,
-      ephemeral: true,
+      ephemeral: false,
       sandbox: 'workspace-write',
+    })
+    await rpc('thread/inject_items', {
+      threadId: thread.id,
+      items: [
+        {
+          type: 'message',
+          role: 'user',
+          content: [{ type: 'input_text', text: 'Synthetic registration fixture' }],
+        },
+      ],
     })
     for (let i = 0; i < 15 && run('status').codex.loaded === 0; i++) await delay(400)
     assert.equal(run('status').codex.loaded, 1)
-    console.log('Registered one real empty thread', thread.status.type)
+    console.log('Registered one test thread with synthetic history', thread.status.type)
   } finally {
     peer.terminate()
   }
 } finally {
-  if (app.exitCode === null) {
+  if (started) daemon('stop')
+  if (app && app.exitCode === null) {
     const exited = once(app, 'exit')
     app.kill('SIGTERM')
     await exited

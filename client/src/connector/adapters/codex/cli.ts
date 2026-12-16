@@ -3,8 +3,8 @@ import { ownedSection } from '../../../ipc/config.js'
 import WebSocket from 'ws'
 import { once } from 'node:events'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
-import { statSync, lstatSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { realpathSync, lstatSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { connection } from '../../server/connection.js'
@@ -18,7 +18,10 @@ export async function testCLI(home: string, journal: Journal, token: string) {
   const profile = join(home, 'codex')
   mkdirSync(profile, { recursive: true, mode: 0o700 })
   if (!lstatSync(profile).isDirectory()) throw Error('Invalid test profile')
-  const sock = join(home, 'run/codex.sock')
+  const shared = process.env.MYRMIVO_TEST_CODEX_DAEMON === '1'
+  const configuredSocket = shared
+    ? join(profile, 'app-server-control/app-server-control.sock')
+    : join(home, 'run/codex.sock')
   const api = connection(token)
   const bindings = new Map<string, string>()
   const key = join(home, 'run/mcp-secret')
@@ -76,9 +79,23 @@ export async function testCLI(home: string, journal: Journal, token: string) {
       ws?.send(JSON.stringify({ id, method, params }))
     })
   }
+  let sock = configuredSocket
   async function attach() {
-    const stat = statSync(sock, { throwIfNoEntry: false })
-    if (!stat?.isSocket() || stat.uid !== process.getuid?.()) return
+    const uid = process.getuid?.()
+    const entry = lstatSync(configuredSocket, { throwIfNoEntry: false })
+    if (!entry || entry.uid !== uid) return
+    const resolved = realpathSync(configuredSocket)
+    if (resolved !== configuredSocket) {
+      if (!entry.isSymbolicLink() || process.platform !== 'darwin') return
+      const dir = '/private/tmp/codex-daemon-' + uid
+      const digest = createHash('sha256').update(configuredSocket).digest('hex')
+      if (resolved !== join(dir, digest)) return
+      const parent = lstatSync(dir)
+      if (!parent.isDirectory() || parent.uid !== uid || (parent.mode & 0o077) !== 0) return
+    }
+    const stat = lstatSync(resolved, { throwIfNoEntry: false })
+    if (!stat?.isSocket() || stat.uid !== uid) return
+    sock = resolved
     const stream = new WebSocket('ws+unix://' + sock + ':/', { handshakeTimeout: 2000 })
     ws = stream
     stream.on('error', () => stream.terminate())
@@ -141,16 +158,20 @@ export async function testCLI(home: string, journal: Journal, token: string) {
         await api('session.unregister', binding)
       }
     for (const id of loaded) {
-      const thread = await read(id)
-      if (thread.id !== id || !['idle', 'active'].includes(thread.status.type)) continue
+      const thread = await read(id).catch(() => null)
+      if (!thread || thread.id !== id || !['idle', 'active'].includes(thread.status.type)) continue
       const busy = thread.status.type !== 'idle'
       if (!bindings.has(id)) {
         // A metadata read alone does not subscribe this connection to tool events.
         // Only attach to a thread still loaded in the isolated test server.
         const live = await loadedThreads(page, id)
         if (!live.has(id) || stopped || !connected) continue
-        const attached = await rpc('thread/resume', { threadId: id, excludeTurns: true })
-        if (attached.thread.id !== id || stopped || !connected) continue
+        // A newly opened thread may have no persisted history yet.
+        // Leave it unbound until subscription succeeds, and keep polling peers.
+        const attached = await rpc('thread/resume', { threadId: id, excludeTurns: true }).catch(
+          () => null,
+        )
+        if (!attached || attached.thread.id !== id || stopped || !connected) continue
         await api('session.register', id, {
           name: 'codex-test-' + id.slice(-8),
           description: 'Isolated Codex CLI',
