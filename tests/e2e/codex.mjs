@@ -88,6 +88,9 @@ try {
       ephemeral: false,
       sandbox: 'workspace-write',
     })
+    for (let i = 0; i < 15 && !run('status').codex.waitingForFirstMessage; i++) await delay(400)
+    assert.equal(run('status').codex.waitingForFirstMessage, 1)
+    assert.equal(run('status').codex.loaded, 0)
     await rpc('thread/inject_items', {
       threadId: thread.id,
       items: [
@@ -100,6 +103,7 @@ try {
     })
     for (let i = 0; i < 15 && run('status').codex.loaded === 0; i++) await delay(400)
     assert.equal(run('status').codex.loaded, 1)
+    assert.equal(run('status').codex.waitingForFirstMessage, 0)
     console.log('Registered one test thread with synthetic history', thread.status.type)
   } finally {
     peer.terminate()

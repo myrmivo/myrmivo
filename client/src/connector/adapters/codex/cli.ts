@@ -1,6 +1,6 @@
 import pkg from '../../../../package.json' with { type: 'json' }
 import { loadedThreads } from './loaded.js'
-import { ownedSection } from '../../../ipc/config.js'
+import { mcpConfig, ownedSection } from '../../../ipc/config.js'
 import WebSocket from 'ws'
 import { once } from 'node:events'
 import { join } from 'node:path'
@@ -34,12 +34,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
   const secret = readFileSync(key, 'utf8')
   const mcp = endpoint(secret, (id) => bindings.get(id), api)
   const port = Number(process.env.MYRMIVO_TEST_MCP_PORT || 17892)
-  const config =
-    '[mcp_servers.myrmivo]\nurl = "http://127.0.0.1:' +
-    port +
-    '/mcp"\nhttp_headers = { Authorization = "Bearer ' +
-    secret +
-    '" }\n'
+  const config = mcpConfig(secret, port)
   const path = join(profile, 'config.toml')
   try {
     writeFileSync(path, config, { flag: 'wx', mode: 0o600 })
@@ -52,6 +47,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
   let ws: WebSocket | undefined
   let stopped = false
   let connected = false
+  const waiting = new Set<string>()
   let received: ((id: string, text: string) => void) | undefined
   let observed = 0
   let verified = 0
@@ -104,6 +100,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
       if (ws !== stream) return
       connected = false
       bindings.clear()
+      waiting.clear()
       for (const request of requests.values()) request.reject(Error('Disconnected'))
       requests.clear()
     })
@@ -132,7 +129,14 @@ export async function testCLI(home: string, journal: Journal, token: string) {
         const entry = requests.get(msg.id)
         if (!entry || msg.method) return
         requests.delete(msg.id)
-        if (msg.error) entry.reject(Error('App Server rejected command'))
+        if (msg.error)
+          entry.reject(
+            Error(
+              String(msg.error.message).includes('no rollout found for thread id')
+                ? 'Unmaterialized thread'
+                : 'App Server rejected command',
+            ),
+          )
         else entry.resolve(msg.result)
       } catch {
         stream.terminate()
@@ -153,6 +157,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
     if (!connected || stopped) return
     const page = (cursor: string | null) => rpc('thread/loaded/list', { cursor, limit: 100 })
     const loaded = await loadedThreads(page)
+    for (const id of waiting) if (!loaded.has(id)) waiting.delete(id)
     for (const [id, binding] of bindings)
       if (!loaded.has(id)) {
         bindings.delete(id)
@@ -170,9 +175,14 @@ export async function testCLI(home: string, journal: Journal, token: string) {
         // A newly opened thread may have no persisted history yet.
         // Leave it unbound until subscription succeeds, and keep polling peers.
         const attached = await rpc('thread/resume', { threadId: id, excludeTurns: true }).catch(
-          () => null,
+          (error) => {
+            if (connected && !thread.ephemeral && error.message === 'Unmaterialized thread')
+              waiting.add(id)
+            return null
+          },
         )
         if (!attached || attached.thread.id !== id || stopped || !connected) continue
+        waiting.delete(id)
         await api('session.register', id, {
           name: 'codex-test-' + id.slice(-8),
           description: 'Isolated Codex CLI',
@@ -274,7 +284,14 @@ export async function testCLI(home: string, journal: Journal, token: string) {
   }
   let running = tick()
   return {
-    status: () => ({ connected, loaded: bindings.size, observed, verified, failed }),
+    status: () => ({
+      connected,
+      loaded: bindings.size,
+      waitingForFirstMessage: waiting.size,
+      observed,
+      verified,
+      failed,
+    }),
     stop: async () => {
       stopped = true
       clearTimeout(timer)

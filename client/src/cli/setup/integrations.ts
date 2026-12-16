@@ -1,5 +1,5 @@
 import pkg from '../../../package.json' with { type: 'json' }
-import { ownedSection } from '../../ipc/config.js'
+import { mcpConfig, ownedSection, setPermissions } from '../../ipc/config.js'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs'
@@ -33,13 +33,10 @@ export function integrations(action: 'install' | 'remove') {
     if (existsSync(path) && existsSync(key)) {
       const secret = readFileSync(key, 'utf8')
       const port = Number(process.env.MYRMIVO_TEST_MCP_PORT || 17892)
-      const expected =
-        '[mcp_servers.myrmivo]\nurl = "http://127.0.0.1:' +
-        port +
-        '/mcp"\nhttp_headers = { Authorization = "Bearer ' +
-        secret +
-        '" }\n'
-      const remainder = ownedSection(readFileSync(path, 'utf8'), expected)
+      const expected = mcpConfig(secret, port)
+      const source = readFileSync(path, 'utf8')
+      if (ownedSection(source, expected) === null) return
+      const remainder = ownedSection(setPermissions(source, expected, false), expected)
       if (remainder !== null) {
         if (!remainder.trim()) unlinkSync(path)
         else writeFileSync(path, remainder)

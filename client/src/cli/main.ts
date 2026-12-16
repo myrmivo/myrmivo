@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { codexPermissions } from './setup/permissions.js'
+import { installation } from '../ipc/home.js'
 import { launch } from './setup/launch.js'
 import { managedStart, managedStop } from './setup/compose.js'
 import { integrations } from './setup/integrations.js'
@@ -24,14 +26,18 @@ async function run() {
     return (
       'Usage: ' +
       pkg.name +
-      ' [--help | --version | start | codex | claude | status | stop | uninstall | list | whoami | send TEXT [--reply-to ID] | status ID] [--json]'
+      ' [--help | --version | start | codex [resume [@name|UUID] | allow-myrmivo | revoke-myrmivo] | claude | status | stop | uninstall | list | whoami | send TEXT [--reply-to ID] | status ID] [--json]'
     )
   const command = positionals.join(' ')
   const ref = (pkg as { myrmivo?: { ref?: string } }).myrmivo?.ref
   const releaseBuild = !!ref?.match(/^[0-9a-f]{40}$/)
   if (releaseBuild) {
     process.env.MYRMIVO_HOME ||= join(homedir(), '.' + pkg.name)
+    if (command === 'codex allow-myrmivo' || command === 'codex revoke-myrmivo')
+      return codexPermissions(installation().home, command === 'codex allow-myrmivo')
     if (command === 'codex' || command === 'claude') return launch(command)
+    if (positionals[0] === 'codex' && positionals[1] === 'resume' && positionals.length <= 3)
+      return launch('codex', positionals[2] ?? '')
     if (process.platform === 'darwin') {
       process.env.MYRMIVO_TEST_CLAUDE = '1'
       process.env.MYRMIVO_TEST_CODEX = '1'
