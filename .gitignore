@@ -30,3 +30,6 @@
 node_modules/
 dist/
 coverage/
+
+# Local package tests
+*.tgz

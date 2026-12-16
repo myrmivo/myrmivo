@@ -1,0 +1,29 @@
+name: Check
+on: [pull_request, workflow_call]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: server/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: npm
+      - run: make install test lint
+      - run: npm audit --audit-level=high
+      - run: go mod verify && go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        working-directory: server
+      - run: make integration
+      - run: make up
+      - run: curl --fail --retry 20 --retry-connrefused http://127.0.0.1:17891/ready
+      - run: node --env-file=.env tests/e2e/transport.mjs
+      - run: node --env-file=.env tests/e2e/retry.mjs
+      - run: npm pack -w client --dry-run

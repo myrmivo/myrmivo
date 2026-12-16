@@ -1,0 +1,266 @@
+import { loadedThreads } from './loaded.js'
+import { ownedSection } from '../../../ipc/config.js'
+import WebSocket from 'ws'
+import { once } from 'node:events'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { statSync, lstatSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { connection } from '../../server/connection.js'
+import { endpoint } from '../../mcp/server.js'
+import { dispatch } from '../../delivery/dispatch.js'
+import type { Journal } from '../../journal/index.js'
+
+// Test mode uses one private App Server socket. Never fall back to the
+// default daemon or the user's interactive profile.
+export async function testCLI(home: string, journal: Journal, token: string) {
+  const profile = join(home, 'codex')
+  mkdirSync(profile, { recursive: true, mode: 0o700 })
+  if (!lstatSync(profile).isDirectory()) throw Error('Invalid test profile')
+  const sock = join(home, 'run/codex.sock')
+  const api = connection(token)
+  const bindings = new Map<string, string>()
+  const key = join(home, 'run/mcp-secret')
+  try {
+    writeFileSync(key, randomUUID(), { flag: 'wx', mode: 0o600 })
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+  }
+  const secret = readFileSync(key, 'utf8')
+  const mcp = endpoint(secret, (id) => bindings.get(id), api)
+  const port = Number(process.env.MYRMIVO_TEST_MCP_PORT || 17892)
+  const config =
+    '[mcp_servers.myrmivo]\nurl = "http://127.0.0.1:' +
+    port +
+    '/mcp"\nhttp_headers = { Authorization = "Bearer ' +
+    secret +
+    '" }\n'
+  const path = join(profile, 'config.toml')
+  try {
+    writeFileSync(path, config, { flag: 'wx', mode: 0o600 })
+  } catch {
+    if (ownedSection(readFileSync(path, 'utf8'), config) === null)
+      throw Error('Existing Codex config differs')
+  }
+  mcp.server.listen(port, '127.0.0.1')
+  await once(mcp.server, 'listening')
+  let ws: WebSocket | undefined
+  let stopped = false
+  let connected = false
+  let received: ((id: string, text: string) => void) | undefined
+  let observed = 0
+  let verified = 0
+  let failed = 0
+  const requests = new Map<
+    string,
+    { resolve: (value: any) => void; reject: (err: Error) => void }
+  >()
+  function rpc(method: string, params: object) {
+    const id = randomUUID()
+    return new Promise<any>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        requests.delete(id)
+        reject(Error('App Server timeout'))
+      }, 3000)
+      requests.set(id, {
+        resolve: (data) => {
+          clearTimeout(timeout)
+          resolve(data)
+        },
+        reject: (e) => {
+          clearTimeout(timeout)
+          reject(e)
+        },
+      })
+      ws?.send(JSON.stringify({ id, method, params }))
+    })
+  }
+  async function attach() {
+    const stat = statSync(sock, { throwIfNoEntry: false })
+    if (!stat?.isSocket() || stat.uid !== process.getuid?.()) return
+    const stream = new WebSocket('ws+unix://' + sock + ':/', { handshakeTimeout: 2000 })
+    ws = stream
+    stream.on('error', () => stream.terminate())
+    stream.on('close', () => {
+      if (ws !== stream) return
+      connected = false
+      bindings.clear()
+      for (const request of requests.values()) request.reject(Error('Disconnected'))
+      requests.clear()
+    })
+    stream.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString())
+        if (
+          msg.method === 'item/completed' &&
+          msg.params.item.type === 'mcpToolCall' &&
+          msg.params.item.server === 'myrmivo'
+        ) {
+          observed++
+          void mcp
+            .complete(msg.params)
+            .then((ok) => {
+              if (ok) verified++
+            })
+            .catch(() => {
+              failed++
+            })
+        }
+        if (msg.method === 'item/completed' && msg.params.item.type === 'userMessage') {
+          for (const part of msg.params.item.content)
+            if (part.type === 'text') received?.(msg.params.threadId, part.text)
+        }
+        const entry = requests.get(msg.id)
+        if (!entry || msg.method) return
+        requests.delete(msg.id)
+        if (msg.error) entry.reject(Error('App Server rejected command'))
+        else entry.resolve(msg.result)
+      } catch {
+        stream.terminate()
+      }
+    })
+    await once(stream, 'open')
+    await rpc('initialize', {
+      clientInfo: { name: 'myrmivo', title: 'Myrmivo', version: '0.1.0' },
+      capabilities: { experimentalApi: true },
+    })
+    stream.send(JSON.stringify({ method: 'initialized' }))
+    connected = true
+  }
+  const read = async (threadId: string) =>
+    (await rpc('thread/read', { threadId, includeTurns: false })).thread
+  async function poll() {
+    if (!connected) await attach()
+    if (!connected || stopped) return
+    const page = (cursor: string | null) => rpc('thread/loaded/list', { cursor, limit: 100 })
+    const loaded = await loadedThreads(page)
+    for (const [id, binding] of bindings)
+      if (!loaded.has(id)) {
+        bindings.delete(id)
+        await api('session.unregister', binding)
+      }
+    for (const id of loaded) {
+      const thread = await read(id)
+      if (thread.id !== id || !['idle', 'active'].includes(thread.status.type)) continue
+      const busy = thread.status.type !== 'idle'
+      if (!bindings.has(id)) {
+        // A metadata read alone does not subscribe this connection to tool events.
+        // Only attach to a thread still loaded in the isolated test server.
+        const live = await loadedThreads(page, id)
+        if (!live.has(id) || stopped || !connected) continue
+        const attached = await rpc('thread/resume', { threadId: id, excludeTurns: true })
+        if (attached.thread.id !== id || stopped || !connected) continue
+        await api('session.register', id, {
+          name: 'codex-test-' + id.slice(-8),
+          description: 'Isolated Codex CLI',
+          busy,
+        })
+        bindings.set(id, id)
+      } else await api('session.presence', id, { busy })
+      if (busy || stopped) continue
+      const offer = (await api('sync', id, { journal_id: journal.id })) as {
+        binding_id: string
+        attempt: number
+        delivery_id: string
+        message_id: string
+        author: string
+        body: string
+        expires_at: string
+      } | null
+      if (!offer || offer.binding_id !== id) continue
+      const item = {
+        session: id,
+        binding: id,
+        delivery: offer.delivery_id,
+        attempt: offer.attempt,
+        expires: Date.parse(offer.expires_at),
+      }
+      const outcome = await dispatch(
+        journal,
+        item,
+        () => ({ ...item, online: connected && !stopped, busy: false }),
+        async () => {
+          const latest = await read(id)
+          if (
+            stopped ||
+            latest.id !== id ||
+            latest.status.type !== 'idle' ||
+            Date.now() >= item.expires
+          )
+            return 'uncertain'
+          const marker = '[Myrmivo receipt ' + randomUUID() + ']'
+          const message =
+            marker +
+            '\n' +
+            '[Myrmivo #general ' +
+            offer.message_id +
+            ' from ' +
+            (offer.author ? '@' + offer.author : 'owner') +
+            ']\n' +
+            offer.body
+          const receipt = new Promise<boolean>((resolve) => {
+            received = (thread, text) => {
+              if (thread === id && text.startsWith(marker + '\n')) resolve(true)
+            }
+          })
+          try {
+            await promisify(execFile)(
+              'codex',
+              ['queue', '--remote', 'unix://' + sock, '--thread', id, '--message', message],
+              {
+                env: { HOME: home, PATH: process.env.PATH, CODEX_HOME: profile },
+                timeout: 5000,
+              },
+            )
+            const consumed = await Promise.race([
+              receipt,
+              new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5000)),
+            ])
+            return consumed ? 'delivered' : 'accepted'
+          } finally {
+            received = undefined
+          }
+        },
+        async (delivery_id, binding, state) => {
+          await api('delivery.status', binding, {
+            delivery_id,
+            attempt: item.attempt,
+            state,
+          })
+        },
+      )
+      if (outcome === 'uncertain')
+        await api('delivery.status', id, {
+          delivery_id: item.delivery,
+          attempt: item.attempt,
+          state: 'uncertain',
+        })
+    }
+  }
+  let timer: NodeJS.Timeout
+  async function tick() {
+    try {
+      await poll()
+    } catch {
+      if (!connected) ws?.terminate()
+    }
+    if (!stopped)
+      timer = setTimeout(() => {
+        running = tick()
+      }, 1500)
+  }
+  let running = tick()
+  return {
+    status: () => ({ connected, loaded: bindings.size, observed, verified, failed }),
+    stop: async () => {
+      stopped = true
+      clearTimeout(timer)
+      mcp.server.close()
+      const ids = [...bindings.values()]
+      ws?.terminate()
+      await running
+      await Promise.allSettled(ids.map((id) => api('session.unregister', id)))
+    },
+  }
+}

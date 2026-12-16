@@ -1,0 +1,145 @@
+package message
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
+	"github.com/ruko1202/goque"
+)
+
+var ErrConflict = errors.New("message_id reused with different data")
+
+type Send struct {
+	ID     string   `json:"message_id"`
+	Parent string   `json:"reply_to_message_id,omitempty"`
+	Body   string   `json:"body"`
+	Names  []string `json:"names,omitempty"`
+	Team   bool     `json:"team,omitempty"`
+}
+
+type Receipt struct {
+	ID           string   `json:"message_id"`
+	Unknown      []string `json:"unknown_names"`
+	NoRecipients bool     `json:"no_recipients"`
+}
+
+type Store struct {
+	db    *sqlx.DB
+	queue goque.TaskQueueManager
+	now   func() time.Time
+}
+
+func New(db *sql.DB) (*Store, error) {
+	x := sqlx.NewDb(db, "pgx")
+	storage, err := goque.NewStorage(x)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{x, goque.NewTaskQueueManager(storage), time.Now}, nil
+}
+
+// Save accepts the authenticated binding separately from the request.
+// Serializing on the Local channel also orders concurrent replies and replays.
+func (s *Store) Save(ctx context.Context, author AgentID, in Send) (Receipt, error) {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return Receipt{}, err
+	}
+	defer tx.Rollback()
+	var channel string
+	if err = tx.QueryRowContext(ctx, "SELECT id FROM channels WHERE name='general' FOR UPDATE").Scan(&channel); err != nil {
+		return Receipt{}, err
+	}
+	req, err := json.Marshal(in)
+	if err != nil {
+		return Receipt{}, err
+	}
+	var same, empty bool
+	var unknown []byte
+	err = tx.QueryRowContext(ctx, `SELECT request=$2::jsonb AND author IS NOT DISTINCT FROM NULLIF($3,'')::uuid, to_json(unknown_names), NOT EXISTS(SELECT 1 FROM deliveries WHERE message_id=$1) FROM messages WHERE id=$1`, in.ID, req, author).Scan(&same, &unknown, &empty)
+	if err == nil {
+		if !same {
+			return Receipt{}, ErrConflict
+		}
+		r := Receipt{ID: in.ID}
+		if err = json.Unmarshal(unknown, &r.Unknown); err != nil {
+			return Receipt{}, err
+		}
+		r.NoRecipients = empty && (in.Team || len(in.Names) > 0)
+		return r, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Receipt{}, err
+	}
+	now := s.now()
+	m := Message{ID: in.ID, Author: author, Parent: in.Parent, Team: in.Team}
+	if in.Parent != "" {
+		if err = tx.QueryRowContext(ctx, "SELECT coalesce(thread_id,id) FROM messages WHERE id=$1 AND channel_id=$2", in.Parent, channel).Scan(&m.Thread); err != nil {
+			return Receipt{}, err
+		}
+	}
+	var directory []struct {
+		ID     AgentID
+		Name   string
+		Online bool
+	}
+	if err = tx.SelectContext(ctx, &directory, "SELECT id,name,coalesce(online_until>$1,false) AS online FROM bindings", now); err != nil {
+		return Receipt{}, err
+	}
+	names := map[string]AgentID{}
+	var online []AgentID
+	for _, b := range directory {
+		names[b.Name] = b.ID
+		if b.Online {
+			online = append(online, b.ID)
+		}
+	}
+	m.Personal, m.Unknown = Resolve(in.Names, names)
+	var history []Message
+	if m.Thread != "" && !m.Team && len(in.Names) == 0 && author == "" {
+		var participants []AgentID
+		err = tx.SelectContext(ctx, &participants, `SELECT DISTINCT p FROM messages CROSS JOIN LATERAL unnest(array_append(personal,author)) p WHERE (id=$1 OR thread_id=$1) AND p IS NOT NULL`, m.Thread)
+		if err != nil {
+			return Receipt{}, err
+		}
+		history = []Message{{ID: m.Thread, Personal: participants}}
+	}
+	targets, err := Route(m, history, online)
+	if err != nil {
+		return Receipt{}, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO messages(id,channel_id,author,body,request,reply_to_message_id,thread_id,personal,unknown_names,created_at)
+ VALUES($1,$2,NULLIF($3,'')::uuid,$4,$5,NULLIF($6,'')::uuid,NULLIF($7,'')::uuid,ARRAY(SELECT jsonb_array_elements_text($8)::uuid),ARRAY(SELECT jsonb_array_elements_text($9)),$10)`, m.ID, channel, author, in.Body, req, m.Parent, m.Thread, arrayJSON(m.Personal), arrayJSON(m.Unknown), now)
+	if err != nil {
+		return Receipt{}, err
+	}
+	for _, binding := range targets {
+		id := uuid.NewString()
+		_, err = tx.ExecContext(ctx, `INSERT INTO deliveries VALUES($1,$2,$3,'pending',$4)`, id, m.ID, binding, now.Add(24*time.Hour))
+		if err != nil {
+			return Receipt{}, err
+		}
+		payload, _ := json.Marshal(map[string]string{"delivery_id": id})
+		task := goque.NewTaskWithExternalID("delivery", string(payload), id+":1")
+		if err = s.queue.AddTaskToQueue(goque.WithTx(ctx, tx), task); err != nil {
+			return Receipt{}, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return Receipt{}, err
+	}
+	return Receipt{m.ID, m.Unknown, len(targets) == 0 && (in.Team || len(in.Names) > 0)}, nil
+}
+
+func arrayJSON[T ~string](a []T) []byte {
+	if a == nil {
+		return []byte("[]")
+	}
+	data, _ := json.Marshal(a)
+	return data
+}

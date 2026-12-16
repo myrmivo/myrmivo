@@ -1,0 +1,25 @@
+{
+  "name": "myrmivo",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "myrmivo": "dist/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "compose.yaml"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "lint": "tsc --noEmit --allowImportingTsExtensions --types node --strict --module nodenext --target esnext --skipLibCheck src/*/main.ts src/cli/setup/*.ts src/connector/*/*.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "esbuild": "^0.28.2",
+    "fs-native-extensions": "1.6.0",
+    "skills": "1.11.0",
+    "typescript": "^6.0.3",
+    "ws": "^8.23.3"
+  }
+}

@@ -1,0 +1,11 @@
+**
+!web/
+!web/**
+!client/
+!client/package.json
+!server/
+!server/**
+!package*.json
+**/node_modules
+**/dist
+**/.env*

@@ -1,0 +1,27 @@
+services:
+  db:
+    image: postgres:18.7
+    environment:
+      POSTGRES_PASSWORD: ${MYRMIVO_DB_PASSWORD:?required}
+    volumes:
+      - data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      retries: 30
+  app:
+    image: myrmivo-dev:0.1.0
+    environment:
+      PGHOST: db
+      MYRMIVO_OWNER_TOKEN: ${MYRMIVO_OWNER_TOKEN:?required}
+      MYRMIVO_CONNECTOR_TOKEN: ${MYRMIVO_CONNECTOR_TOKEN:?required}
+      PGUSER: postgres
+      PGPASSWORD: ${MYRMIVO_DB_PASSWORD:?required}
+      PGSSLMODE: disable
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:17891:8080"
+volumes:
+  data:

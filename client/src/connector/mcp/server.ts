@@ -1,0 +1,160 @@
+import { createServer } from 'node:http'
+import { timingSafeEqual, randomUUID } from 'node:crypto'
+import { Proofs, type Event, type Metadata } from '../identity/codex.ts'
+
+const text = { type: 'string', minLength: 1 }
+const schema = (properties: Record<string, object>, required: string[] = []) => ({
+  type: 'object',
+  properties,
+  required,
+  additionalProperties: false,
+})
+const tools = [
+  {
+    name: 'list',
+    description: 'Read the current team directory and self marker',
+    inputSchema: schema({}),
+  },
+  { name: 'whoami', description: 'Read your own registered address', inputSchema: schema({}) },
+  {
+    name: 'send',
+    description: 'Send a message to #general, mentioning @name. Check status after verification.',
+    inputSchema: schema({ body: text, reply_to_message_id: text }, ['body']),
+  },
+  {
+    name: 'status',
+    description: 'Check an outgoing message',
+    inputSchema: schema({ message_id: text }, ['message_id']),
+  },
+]
+type Backend = (type: string, binding: string, fields?: Record<string, unknown>) => Promise<unknown>
+type Call = { name: string; _meta: Metadata; arguments: Record<string, unknown> }
+
+export function endpoint(
+  secret: string,
+  lookup: (thread: string) => string | undefined,
+  backend: Backend,
+) {
+  if (secret.length < 32) throw Error('Missing MCP capability')
+  const proofs = new Proofs()
+  const pending = new Map<string, { id: string; binding: string; expires: number }>()
+  async function invoke(p: Call) {
+    const thread = p._meta?.threadId
+    const binding = lookup(thread)
+    if (!binding || !thread || p._meta?.['x-codex-turn-metadata']?.thread_id !== thread)
+      throw Error()
+    const args = p.arguments ?? {}
+    const tool = tools.find((t) => t.name === p.name)
+    if (
+      !tool ||
+      Object.keys(args).some((k) => !Object.hasOwn(tool.inputSchema.properties, k)) ||
+      tool.inputSchema.required.some((k) => !args[k]) ||
+      Object.values(args).some((x) => typeof x !== 'string')
+    )
+      throw Error()
+    if (p.name === 'send') {
+      for (const [key, value] of pending) if (value.expires <= Date.now()) pending.delete(key)
+      const nonce = proofs.begin(p._meta, p.name, args)
+      const id = randomUUID()
+      pending.set(nonce, { id, binding, expires: Date.now() + 30000 })
+      return {
+        content: [
+          { type: 'text', text: nonce },
+          { type: 'text', text: JSON.stringify({ message_id: id, state: 'verifying' }) },
+        ],
+      }
+    }
+    const result = await backend(p.name === 'whoami' ? 'list' : p.name, binding, args)
+    const output =
+      p.name === 'whoami' ? (result as { self: boolean }[]).find((x) => x.self) : result
+    return { content: [{ type: 'text', text: JSON.stringify(output) }] }
+  }
+  // Invoked exclusively by a trusted App Server event subscription.
+  async function complete(event: Event) {
+    const proof = proofs.consume(event)
+    if (!proof) return false
+    const nonce = event.item.result!.content![0].text
+    const command = pending.get(nonce)
+    pending.delete(nonce)
+    if (!command || lookup(proof.thread) !== command.binding) return false
+    await backend('message.send', command.binding, {
+      ...(proof.args as object),
+      message_id: command.id,
+    })
+    return true
+  }
+  const server = createServer(async (req, res) => {
+    const address = server.address()
+    if (
+      !address ||
+      typeof address === 'string' ||
+      req.headers.host !== '127.0.0.1:' + address.port ||
+      req.headers.origin ||
+      req.url !== '/mcp'
+    ) {
+      res.writeHead(403).end()
+      return
+    }
+    const auth = Buffer.from(req.headers.authorization ?? '')
+    const expected = Buffer.from('Bearer ' + secret)
+    if (auth.length !== expected.length || !timingSafeEqual(auth, expected)) {
+      res.writeHead(403).end()
+      return
+    }
+    if (req.method !== 'POST') {
+      res.writeHead(405, { Allow: 'POST' }).end()
+      return
+    }
+    let id: unknown = null
+    try {
+      let raw = ''
+      req.setEncoding('utf8')
+      for await (const part of req) {
+        raw += part
+        if (raw.length > 65536) throw Error()
+      }
+      const rpc = JSON.parse(raw)
+      if (rpc.jsonrpc !== '2.0') throw Error()
+      if (rpc.id === undefined) {
+        res.writeHead(202).end()
+        return
+      }
+      id = rpc.id
+      let result: unknown
+      switch (rpc.method) {
+        case 'initialize':
+          result = {
+            protocolVersion: '2025-06-18',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'myrmivo', version: '0.1.0' },
+          }
+          break
+        case 'tools/list':
+          result = { tools }
+          break
+        case 'tools/call':
+          result = await invoke(rpc.params)
+          break
+        case 'ping':
+          result = {}
+          break
+        default:
+          throw Error()
+      }
+      res
+        .writeHead(200, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    } catch {
+      res
+        .writeHead(200, { 'Content-Type': 'application/json' })
+        .end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32602, message: 'Unverified or invalid request' },
+          }),
+        )
+    }
+  })
+  return { server, complete }
+}
