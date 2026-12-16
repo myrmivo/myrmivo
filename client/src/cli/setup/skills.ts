@@ -11,7 +11,9 @@ const opts = {
 const ref = (pkg as { myrmivo?: { ref: string } }).myrmivo?.ref
 const local = process.env.MYRMIVO_TEST_SKILL
 if (
-  !process.env.HOME?.startsWith('/private/tmp/myr') ||
+  !process.env.HOME ||
+  (!process.env.HOME.startsWith('/private/tmp/myr') &&
+    !(ref?.match(/^[0-9a-f]{40}$/) && process.env.MYRMIVO_HOME === process.env.HOME)) ||
   process.env.CODEX_HOME !== process.env.HOME + '/codex' ||
   process.env.CLAUDE_CONFIG_DIR !== process.env.HOME + '/claude'
 )

@@ -3,15 +3,30 @@ import { mkdtempSync, readFileSync } from 'node:fs'
 import { parseEnv } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
-const home = mkdtempSync('/private/tmp/myr-compose-')
-const env = {
-  ...process.env,
-  MYRMIVO_HOME: home,
-  MYRMIVO_TEST_COMPOSE: '1',
-  MYRMIVO_NO_BROWSER: '1',
-  MYRMIVO_TEST_SKILL: process.cwd() + '/skills/myrmivo',
+const home = mkdtempSync(
+  (process.platform === 'darwin' ? '/private/tmp' : '/tmp') + '/myr-compose-',
+)
+const release = process.argv.includes('--release')
+const env = { ...process.env, MYRMIVO_HOME: home, MYRMIVO_NO_BROWSER: '1' }
+if (release) {
+  for (const key of Object.keys(env)) if (key.startsWith('MYRMIVO_TEST_')) delete env[key]
+} else {
+  env.MYRMIVO_TEST_COMPOSE = '1'
+  env.MYRMIVO_TEST_SKILL = process.cwd() + '/skills/myrmivo'
 }
 execFileSync('tar', ['xf', process.argv[2], '-C', home])
+if (release) {
+  const pkg = JSON.parse(readFileSync(home + '/package/package.json', 'utf8'))
+  assert.match(pkg.myrmivo.ref, /^[0-9a-f]{40}$/)
+  assert.ok(
+    readFileSync(home + '/package/compose.yaml', 'utf8').includes(
+      'ghcr.io/myrmivo/myrmivo:' +
+        pkg.version +
+        '@' +
+        readFileSync('client/image.digest', 'utf8').trim(),
+    ),
+  )
+}
 const run = (...args) =>
   JSON.parse(
     execFileSync(process.execPath, [home + '/package/dist/cli.mjs', ...args], {
@@ -37,6 +52,15 @@ async function call(type, payload) {
 }
 try {
   assert.equal(run().state, 'ready')
+  const html = await fetch(origin)
+  assert.equal(html.status, 200)
+  assert.match(await html.text(), /<script[^>]+src=/)
+  for (const path of ['.agents', 'claude']) {
+    assert.match(
+      readFileSync(home + '/' + path + '/skills/myrmivo/SKILL.md', 'utf8'),
+      /name: myrmivo/,
+    )
+  }
   await call('message.send', { message_id: id, body: 'Synthetic history marker' })
   run('stop')
   run()

@@ -21,16 +21,15 @@ jobs:
           version=$(node -p "require('./client/package.json').version")
           test "$GITHUB_REF_NAME" = "v$version"
           npm ci
-          docker build -t "myrmivo-dev:$version" .
-          docker save "myrmivo-dev:$version" | gzip > candidate.tar.gz
-          npm pkg set -w client myrmivo.ref="$(git rev-parse HEAD)"
-          npm run build -w client
-          npm pack -w client
-          sha256sum *.tgz candidate.tar.gz > checksums.txt
+          sh scripts/package-release.sh
+          sha256sum *.tgz > checksums.txt
       - uses: actions/upload-artifact@v4
         with:
           name: local-candidate
           path: |
             *.tgz
-            candidate.tar.gz
             checksums.txt
+      - name: Verify the packed client with anonymous Docker access
+        run: |
+          export DOCKER_CONFIG="$(mktemp -d)"
+          node tests/e2e/compose.mjs myrmivo-*.tgz --release

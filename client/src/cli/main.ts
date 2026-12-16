@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { launch } from './setup/launch.js'
 import { managedStart, managedStop } from './setup/compose.js'
 import { integrations } from './setup/integrations.js'
 import { control, agent } from '../ipc/client.js'
@@ -18,15 +21,25 @@ const { values, positionals } = parseArgs({
 async function run() {
   if (values.version) return pkg.version
   if (values.help)
-    return 'Usage: myrmivo [--help | --version | start | status | stop | uninstall | list | whoami | send TEXT [--reply-to ID] | status ID] [--json]'
+    return 'Usage: myrmivo [--help | --version | start | codex | claude | status | stop | uninstall | list | whoami | send TEXT [--reply-to ID] | status ID] [--json]'
   const command = positionals.join(' ')
+  const ref = (pkg as { myrmivo?: { ref?: string } }).myrmivo?.ref
+  const releaseBuild = !!ref?.match(/^[0-9a-f]{40}$/)
+  if (releaseBuild) {
+    process.env.MYRMIVO_HOME ||= join(homedir(), '.myrmivo')
+    if (command === 'codex' || command === 'claude') return launch(command)
+    if (process.platform === 'darwin') {
+      process.env.MYRMIVO_TEST_CLAUDE = '1'
+      process.env.MYRMIVO_TEST_CODEX = '1'
+    }
+  }
   if (
     command === 'list' ||
     command === 'whoami' ||
     (positionals.length === 2 && ['send', 'status'].includes(positionals[0]))
   )
     return agent(positionals[0], positionals[1], values['reply-to'])
-  const managed = process.env.MYRMIVO_TEST_COMPOSE === '1'
+  const managed = releaseBuild || process.env.MYRMIVO_TEST_COMPOSE === '1'
   if (managed && command === 'stop') {
     await managedStop()
     return { state: 'stopped' }
@@ -51,7 +64,8 @@ async function run() {
 }
 try {
   const result = await run()
-  console.log(typeof result === 'string' && !values.json ? result : JSON.stringify(result))
+  if (result !== undefined)
+    console.log(typeof result === 'string' && !values.json ? result : JSON.stringify(result))
 } catch (e) {
   console.error((e as Error).message)
   process.exitCode = 1

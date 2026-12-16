@@ -77,6 +77,13 @@ export async function managedStop() {
   })
 }
 
+function openChat(home: string) {
+  if (process.platform !== 'darwin' || process.env.MYRMIVO_NO_BROWSER === '1') return
+  const token = parseEnv(readFileSync(join(home, '.env'), 'utf8')).MYRMIVO_OWNER_TOKEN
+  if (!token || !/^[0-9a-f]{64}$/.test(token)) throw Error('Missing local owner token')
+  execFileSync('open', ['http://127.0.0.1:17891/#' + token])
+}
+
 export async function managedStart(release: ReturnType<typeof stage>, install: () => void) {
   const { home } = installation()
   execFileSync('docker', ['compose', 'version'], { stdio: 'ignore' })
@@ -100,6 +107,7 @@ export async function managedStart(release: ReturnType<typeof stage>, install: (
   ) {
     release.activate()
     release.prune()
+    openChat(home)
     return status
   }
   if (running) await control('stop', undefined, release.previous)
@@ -134,8 +142,7 @@ export async function managedStart(release: ReturnType<typeof stage>, install: (
       )
         throw Error('Selected connector failed to connect')
       release.prune()
-      if (process.platform === 'darwin' && process.env.MYRMIVO_NO_BROWSER !== '1')
-        execFileSync('open', [origin + '/#' + config.MYRMIVO_OWNER_TOKEN])
+      openChat(home)
       return result
     }
     await delay(250)

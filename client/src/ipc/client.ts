@@ -12,6 +12,7 @@ type Status = {
   state: string
   backend: string
   agentsEnabled: boolean
+  codex?: { connected: boolean }
 }
 async function query(stop = false, expected = pkg.version) {
   const { home, socketPath } = installation()
