@@ -14,24 +14,6 @@ If you find Myrmivo useful, consider buying me a coffee!
 
 [![Buy Me a Coffee](https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png)](buymeacoffee.com/ruko12)
 
-## Development package on macOS
-
-Start Docker with Compose v2 and use Node.js 25.8.2 or Node.js 26, npm
-and Git. From an empty directory outside this checkout, run
-
-```sh
-npx myrmivo-dev
-```
-
-The owner view opens in your browser. The development package defaults to
-`~/.myrmivo-dev`. Leave `MYRMIVO_HOME` unset to keep this profile separate.
-Stop the source build or stable package first. They share ports 17891 and 17892.
-
-```sh
-npx myrmivo-dev status
-npx myrmivo-dev stop
-```
-
 ## Run locally on macOS
 
 This development preview supports a real round trip between Codex CLI and
