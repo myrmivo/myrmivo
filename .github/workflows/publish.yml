@@ -10,19 +10,12 @@ on:
         description: Publish to npm after verification (leave off for a dry run)
         type: boolean
         default: false
-      package:
-        description: Package to publish
-        type: choice
-        required: true
-        options:
-          - myrmivo-dev
-          - myrmivo
 permissions:
   actions: read
   contents: read
   id-token: write
 concurrency:
-  group: npm-${{ inputs.package }}
+  group: npm-myrmivo
   cancel-in-progress: false
 jobs:
   publish:
@@ -37,20 +30,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN: ${{ inputs.run_id }}
-          PACKAGE: ${{ inputs.package }}
+          PACKAGE: myrmivo
         run: |
           set -euo pipefail
           [[ "$RUN" =~ ^[0-9]+$ ]]
           gh api "repos/$GH_REPO/actions/runs/$RUN" > run.json
           jq -e '.path == ".github/workflows/candidate.yml" and .event == "push" and .conclusion == "success" and .head_repository.full_name == env.GH_REPO' run.json
           tag=$(jq -r .head_branch run.json)
-          case "$PACKAGE" in
-            myrmivo-dev) prefix=dev-v ;;
-            myrmivo) prefix=v ;;
-            *) exit 1 ;;
-          esac
-          version=${tag#"$prefix"}
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$tag" == "$prefix$version" ]]
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=${tag#v}
           sha=$(jq -r .head_sha run.json)
           test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$sha"
           gh run download "$RUN" --name local-candidate --dir candidate
