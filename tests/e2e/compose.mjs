@@ -1,4 +1,6 @@
-import { execFileSync } from 'node:child_process'
+import { scenarios } from './scenarios.mjs'
+import { promisify } from 'node:util'
+import { execFile, execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { parseEnv } from 'node:util'
 import { randomUUID } from 'node:crypto'
@@ -27,13 +29,15 @@ if (release) {
     ),
   )
 }
-const run = (...args) =>
-  JSON.parse(
-    execFileSync(process.execPath, [home + '/package/dist/cli.mjs', ...args], {
-      env,
-      encoding: 'utf8',
-    }),
-  )
+// Allow the HTTP pool to observe closed connections while Compose restarts.
+const exec = promisify(execFile)
+async function run(...args) {
+  const { stdout } = await exec(process.execPath, [home + '/package/dist/cli.mjs', ...args], {
+    env,
+    encoding: 'utf8',
+  })
+  return JSON.parse(stdout)
+}
 const id = randomUUID()
 const origin = 'http://127.0.0.1:17891'
 async function call(type, payload) {
@@ -51,7 +55,7 @@ async function call(type, payload) {
   return (await r.json()).payload
 }
 try {
-  assert.equal(run().state, 'ready')
+  assert.equal((await run()).state, 'ready')
   const html = await fetch(origin)
   assert.equal(html.status, 200)
   assert.match(await html.text(), /<script[^>]+src=/)
@@ -62,13 +66,14 @@ try {
     )
   }
   await call('message.send', { message_id: id, body: 'Synthetic history marker' })
-  run('stop')
-  run()
-  run('uninstall')
-  run('uninstall')
-  assert.equal(run().state, 'ready')
+  await scenarios(call, parseEnv(readFileSync(home + '/.env', 'utf8')).MYRMIVO_CONNECTOR_TOKEN)
+  await run('stop')
+  await run()
+  await run('uninstall')
+  await run('uninstall')
+  assert.equal((await run()).state, 'ready')
   assert.equal((await call('sync', {})).messages[0].id, id)
   console.log('Compose package start, stop, uninstall twice and reinstall with history passed')
 } finally {
-  run('uninstall')
+  await run('uninstall')
 }
