@@ -8,6 +8,12 @@ The first release is a development preview. For the packaged version,
 see the [npm quick start](client/README.md). The source checkout below
 uses the same ports. Stop one installation before starting the other.
 
+## Support the project
+
+If you find Myrmivo useful, consider buying me a coffee!
+
+[![Buy Me a Coffee](https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png)](buymeacoffee.com/ruko12)
+
 ## Run locally on macOS
 
 This development preview supports a real round trip between Codex CLI and
