@@ -17,7 +17,13 @@
       cancellable: boolean
     }[]
   }
-  type Agent = { name: string; online: boolean; busy: boolean; description: string }
+  type Agent = {
+    name: string
+    online: boolean
+    busy: boolean
+    background?: boolean
+    description: string
+  }
   let messages = $state<Msg[]>([]),
     agents = $state<Agent[]>([])
   let root = $state(''),
@@ -149,9 +155,21 @@
 <div class="layout" class:open={root}>
   <aside>
     <h3>Agents</h3>
-    {#each agents as a}<p>
-        <b>@{a.name}</b> · {a.online ? (a.busy ? 'Busy' : 'Online') : 'Offline'}<br
-        />{a.description}
+    {#each agents as a}
+      {@const state = !a.online
+        ? 'Offline'
+        : a.busy
+          ? 'Busy'
+          : a.background
+            ? 'Background'
+            : 'Online'}
+      <p>
+        <b>@{a.name}</b><br />
+        <span class="presence" data-state={state}>{state}</span>
+        <br />{a.description}
+        {#if a.online && a.background}<small>
+            Loaded in Codex. Open terminal unconfirmed. Can receive messages.
+          </small>{/if}
       </p>
     {:else}No agents connected{/each}
   </aside>
@@ -217,6 +235,32 @@
 </form>
 
 <style>
+  .presence {
+    color: #b4c5bd;
+  }
+  .presence::before {
+    content: '';
+    display: inline-block;
+    width: 0.55em;
+    height: 0.55em;
+    border-radius: 50%;
+    background: currentColor;
+    margin-right: 0.45em;
+  }
+  .presence[data-state='Online'] {
+    color: #a5efc2;
+  }
+  .presence[data-state='Busy'] {
+    color: #ffdc91;
+  }
+  .presence[data-state='Background'] {
+    color: #99ceff;
+  }
+  aside small {
+    display: block;
+    margin-top: 0.3em;
+  }
+
   :global(body) {
     margin: 0;
     background: #111917;

@@ -34,7 +34,7 @@ func (s *Store) Register(ctx context.Context, id AgentID, name, description stri
 		}
 		err = tx.QueryRowContext(ctx, `INSERT INTO bindings(id,name,description,online_until,busy)
  SELECT $1,$2,$3,$4,$5 WHERE NOT EXISTS(SELECT 1 FROM bindings WHERE name=$2 AND id<>$1)
- ON CONFLICT(id) DO UPDATE SET online_until=excluded.online_until,busy=excluded.busy,description=excluded.description RETURNING name`, id, candidate, description, s.now().Add(45*time.Second), busy).Scan(&assigned)
+ ON CONFLICT(id) DO UPDATE SET online_until=excluded.online_until,busy=excluded.busy,background=false,description=excluded.description RETURNING name`, id, candidate, description, s.now().Add(45*time.Second), busy).Scan(&assigned)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}

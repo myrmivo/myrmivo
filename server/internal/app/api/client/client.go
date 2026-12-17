@@ -18,6 +18,7 @@ type payload struct {
 	Binding     message.AgentID `json:"binding_id"`
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
+	Background  bool            `json:"background"`
 	Busy        bool            `json:"busy"`
 	Delivery    string          `json:"delivery_id"`
 	State       string          `json:"state"`
@@ -61,9 +62,9 @@ func Register(e *echo.Echo, db *sql.DB, store *message.Store, token string, noti
 				return c.NoContent(409)
 			}
 			notify()
-			return reply(req.Type, map[string]string{"name": name})
+			return reply(req.Type, map[string]any{"name": name, "background_supported": true})
 		case "session.unregister", "session.presence":
-			res, err := db.ExecContext(ctx, `UPDATE bindings SET online_until=CASE WHEN $2 THEN NULL ELSE now()+interval '45 seconds' END,busy=$3 WHERE id=$1`, p.Binding, req.Type == "session.unregister", p.Busy)
+			res, err := db.ExecContext(ctx, `UPDATE bindings SET online_until=CASE WHEN $2 THEN NULL ELSE now()+interval '45 seconds' END,busy=$3,background=$4 WHERE id=$1`, p.Binding, req.Type == "session.unregister", p.Busy, p.Background)
 			if err != nil {
 				return c.NoContent(503)
 			}

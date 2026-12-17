@@ -1,3 +1,4 @@
+import { terminals, matchTerminals } from './terminal.js'
 import { profiles } from '../../../ipc/profiles.js'
 import pkg from '../../../../package.json' with { type: 'json' }
 import { loadedThreads } from './loaded.js'
@@ -23,6 +24,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
     ? join(profile, 'app-server-control/app-server-control.sock')
     : join(home, 'run/codex.sock')
   const api = connection(token)
+  const supportsBackground = new Set<string>()
   const bindings = new Map<string, string>()
   const key = join(home, 'run/mcp-secret')
   try {
@@ -95,6 +97,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
       if (ws !== stream) return
       connected = false
       bindings.clear()
+      supportsBackground.clear()
       waiting.clear()
       for (const request of requests.values()) request.reject(Error('Disconnected'))
       requests.clear()
@@ -174,14 +177,31 @@ export async function testCLI(home: string, journal: Journal, token: string) {
     for (const [id, binding] of bindings)
       if (!loaded.has(id)) {
         bindings.delete(id)
+        supportsBackground.delete(id)
         await api('session.unregister', binding)
       }
+    const views = new Map()
+    if (native?.codex)
+      for (const id of loaded) {
+        const t = await read(id).catch(() => null)
+        if (t?.id === id && !t.ephemeral && t.threadSource === 'user') views.set(id, t)
+      }
+    const foreground = views.size
+      ? matchTerminals(
+          Array.from(views.values(), (t) => ({
+            id: t.id,
+            cwd: t.cwd,
+            created: t.createdAt * 1000,
+          })),
+          await terminals(configuredSocket),
+        )
+      : new Set<string>()
     for (const id of loaded) {
-      const thread = await read(id).catch(() => null)
+      const thread = native?.codex ? views.get(id) : await read(id).catch(() => null)
       if (!thread || thread.id !== id || !['idle', 'active'].includes(thread.status.type)) continue
-      if (native?.codex && (thread.ephemeral || thread.threadSource !== 'user')) continue
       const busy = thread.status.type !== 'idle'
-      if (!bindings.has(id)) {
+      const existing = bindings.has(id)
+      if (!existing) {
         // A metadata read alone does not subscribe this connection to tool events.
         // Only attach to a thread still loaded by this server.
         const live = await loadedThreads(page, id)
@@ -197,13 +217,23 @@ export async function testCLI(home: string, journal: Journal, token: string) {
         )
         if (!attached || attached.thread.id !== id || stopped || !connected) continue
         waiting.delete(id)
-        await api('session.register', id, {
+        const registered = await api('session.register', id, {
           name: (native?.codex ? 'codex-' : 'codex-test-') + id.slice(-8),
-          description: native?.codex ? 'Codex CLI · background enabled' : 'Isolated Codex CLI',
+          description: native?.codex ? 'Codex CLI' : 'Isolated Codex CLI',
           busy,
         })
         bindings.set(id, id)
-      } else await api('session.presence', id, { busy })
+        if (
+          native?.codex &&
+          (registered as { background_supported?: boolean })?.background_supported
+        )
+          supportsBackground.add(id)
+      }
+      if (existing || supportsBackground.has(id))
+        await api('session.presence', id, {
+          busy,
+          ...(supportsBackground.has(id) ? { background: !foreground.has(id) } : {}),
+        })
       if (busy || stopped) continue
       const offer = (await api('sync', id, { journal_id: journal.id })) as {
         binding_id: string
