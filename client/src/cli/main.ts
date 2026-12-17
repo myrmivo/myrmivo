@@ -3,6 +3,8 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { codexPermissions } from './setup/permissions.js'
 import { installation } from '../ipc/home.js'
+import { connectProfiles, removeProfiles } from './setup/profiles.js'
+import { profiles } from '../ipc/profiles.js'
 import { launch } from './setup/launch.js'
 import { managedStart, managedStop } from './setup/compose.js'
 import { integrations } from './setup/integrations.js'
@@ -26,13 +28,16 @@ async function run() {
     return (
       'Usage: ' +
       pkg.name +
-      ' [--help | --version | start | codex [resume [@name|UUID] | allow-myrmivo | revoke-myrmivo] | claude | status | stop | uninstall | list | whoami | send TEXT [--reply-to ID] | status ID] [--json]'
+      ' [--help | --version | start | connect | codex [resume [@name|UUID] | allow-myrmivo | revoke-myrmivo] | claude | status | stop | uninstall | list | whoami | send TEXT [--reply-to ID] | status ID] [--json]'
     )
   const command = positionals.join(' ')
   const ref = (pkg as { myrmivo?: { ref?: string } }).myrmivo?.ref
   const releaseBuild = !!ref?.match(/^[0-9a-f]{40}$/)
   if (releaseBuild) {
     process.env.MYRMIVO_HOME ||= join(homedir(), '.' + pkg.name)
+    const active = profiles(process.env.MYRMIVO_HOME)
+    if ((active?.codex && positionals[0] === 'codex') || (active?.claude && command === 'claude'))
+      throw Error('Profile connected. Open ' + positionals[0] + ' directly in your project.')
     if (command === 'codex allow-myrmivo' || command === 'codex revoke-myrmivo')
       return codexPermissions(installation().home, command === 'codex allow-myrmivo')
     if (command === 'codex' || command === 'claude') return launch(command)
@@ -54,9 +59,17 @@ async function run() {
     await managedStop()
     return { state: 'stopped' }
   }
-  if (!command || (managed && command === 'start')) {
+  if (!command || (managed && command === 'start') || (releaseBuild && command === 'connect')) {
     const release = stage()
-    if (managed) return managedStart(release, () => integrations('install'))
+    if (managed)
+      return managedStart(
+        release,
+        () => integrations('install'),
+        releaseBuild && process.platform === 'darwin'
+          ? () => connectProfiles(installation().home, command === 'connect')
+          : undefined,
+        command === 'connect',
+      )
     release.activate()
     integrations('install')
     return control('start', process.env.MYRMIVO_HOME + '/current/connector.mjs')
@@ -65,6 +78,7 @@ async function run() {
     if (managed) await managedStop()
     const status = await control('status')
     if (status.state !== 'unreachable') await control('stop')
+    removeProfiles(installation().home)
     integrations('remove')
     detach()
     return { state: 'detached' }

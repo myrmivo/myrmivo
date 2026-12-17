@@ -1,3 +1,4 @@
+import { profiles } from '../../../ipc/profiles.js'
 import pkg from '../../../../package.json' with { type: 'json' }
 import { loadedThreads } from './loaded.js'
 import { mcpConfig, ownedSection } from '../../../ipc/config.js'
@@ -12,13 +13,12 @@ import { endpoint } from '../../mcp/server.js'
 import { dispatch } from '../../delivery/dispatch.js'
 import type { Journal } from '../../journal/index.js'
 
-// Test mode uses one private App Server socket. Never fall back to the
-// default daemon or the user's interactive profile.
 export async function testCLI(home: string, journal: Journal, token: string) {
-  const profile = join(home, 'codex')
+  const native = profiles(home)
+  const profile = native?.codex || join(home, 'codex')
   mkdirSync(profile, { recursive: true, mode: 0o700 })
   if (!lstatSync(profile).isDirectory()) throw Error('Invalid test profile')
-  const shared = process.env.MYRMIVO_TEST_CODEX_DAEMON === '1'
+  const shared = !!native?.codex || process.env.MYRMIVO_TEST_CODEX_DAEMON === '1'
   const configuredSocket = shared
     ? join(profile, 'app-server-control/app-server-control.sock')
     : join(home, 'run/codex.sock')
@@ -35,12 +35,10 @@ export async function testCLI(home: string, journal: Journal, token: string) {
   const port = Number(process.env.MYRMIVO_TEST_MCP_PORT || 17892)
   const config = mcpConfig(secret, port)
   const path = join(profile, 'config.toml')
-  try {
+  if (!native?.codex && !lstatSync(path, { throwIfNoEntry: false }))
     writeFileSync(path, config, { flag: 'wx', mode: 0o600 })
-  } catch {
-    if (ownedSection(readFileSync(path, 'utf8'), config) === null)
-      throw Error('Existing Codex config differs')
-  }
+  if (!lstatSync(path).isFile() || ownedSection(readFileSync(path, 'utf8'), config) === null)
+    throw Error('Existing Codex config differs')
   mcp.server.listen(port, '127.0.0.1')
   await once(mcp.server, 'listening')
   let ws: WebSocket | undefined
@@ -154,6 +152,24 @@ export async function testCLI(home: string, journal: Journal, token: string) {
     if (!connected || stopped) return
     const page = (cursor: string | null) => rpc('thread/loaded/list', { cursor, limit: 100 })
     const loaded = await loadedThreads(page)
+    // A daemon launched from a desktop terminal may label a TUI thread as
+    // Desktop. Only consider IDs with the CLI's own per-thread marker.
+    if (native?.codex)
+      for (const id of loaded) {
+        if (!/^[a-f0-9-]{36}$/.test(id)) {
+          loaded.delete(id)
+          continue
+        }
+        const marker = lstatSync(join(profile, 'tui-thread-reference-capabilities', id), {
+          throwIfNoEntry: false,
+        })
+        if (
+          !marker?.isFile() ||
+          marker.uid !== process.getuid?.() ||
+          marker.birthtimeMs < native.since
+        )
+          loaded.delete(id)
+      }
     for (const id of waiting) if (!loaded.has(id)) waiting.delete(id)
     for (const [id, binding] of bindings)
       if (!loaded.has(id)) {
@@ -163,10 +179,11 @@ export async function testCLI(home: string, journal: Journal, token: string) {
     for (const id of loaded) {
       const thread = await read(id).catch(() => null)
       if (!thread || thread.id !== id || !['idle', 'active'].includes(thread.status.type)) continue
+      if (native?.codex && (thread.ephemeral || thread.threadSource !== 'user')) continue
       const busy = thread.status.type !== 'idle'
       if (!bindings.has(id)) {
         // A metadata read alone does not subscribe this connection to tool events.
-        // Only attach to a thread still loaded in the isolated test server.
+        // Only attach to a thread still loaded by this server.
         const live = await loadedThreads(page, id)
         if (!live.has(id) || stopped || !connected) continue
         // A newly opened thread may have no persisted history yet.
@@ -181,8 +198,8 @@ export async function testCLI(home: string, journal: Journal, token: string) {
         if (!attached || attached.thread.id !== id || stopped || !connected) continue
         waiting.delete(id)
         await api('session.register', id, {
-          name: 'codex-test-' + id.slice(-8),
-          description: 'Isolated Codex CLI',
+          name: (native?.codex ? 'codex-' : 'codex-test-') + id.slice(-8),
+          description: native?.codex ? 'Codex CLI · background enabled' : 'Isolated Codex CLI',
           busy,
         })
         bindings.set(id, id)

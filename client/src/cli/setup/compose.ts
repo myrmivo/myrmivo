@@ -84,7 +84,12 @@ function openChat(home: string) {
   execFileSync('open', ['http://127.0.0.1:17891/#' + token])
 }
 
-export async function managedStart(release: ReturnType<typeof stage>, install: () => void) {
+export async function managedStart(
+  release: ReturnType<typeof stage>,
+  install: () => void,
+  connect?: () => Promise<void>,
+  reconnect = false,
+) {
   const { home } = installation()
   execFileSync('docker', ['compose', 'version'], { stdio: 'ignore' })
   const status = await control('status', undefined, release.previous)
@@ -101,6 +106,7 @@ export async function managedStart(release: ReturnType<typeof stage>, install: (
   if (
     running &&
     !upgrade &&
+    !reconnect &&
     status.state === 'ready' &&
     'backend' in status &&
     status.backend === 'connected'
@@ -132,6 +138,7 @@ export async function managedStart(release: ReturnType<typeof stage>, install: (
       () => false,
     )
     if (ok) {
+      await connect?.()
       process.env.MYRMIVO_CONNECTOR_TOKEN = config.MYRMIVO_CONNECTOR_TOKEN
       const result = await control('start', join(home, 'current/connector.mjs'))
       if (

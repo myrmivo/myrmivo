@@ -1,3 +1,4 @@
+import { profiles } from '../../../ipc/profiles.js'
 import { receipt } from './receipt.js'
 import { lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -31,7 +32,10 @@ function read(path: string) {
   return JSON.parse(readFileSync(path, 'utf8'))
 }
 export function testClaude(home: string, journal: Journal, token: string) {
-  const dir = join(home, 'claude', 'sessions')
+  const native = profiles(home)
+  const profile = native?.claude || join(home, 'claude')
+  const executable = native?.claude ? "'" + join(home, 'bin/myrmivo') + "'" : 'myrmivo'
+  const dir = join(profile, 'sessions')
   const api = connection(token)
   const active = new Map<number, Session>()
   let stopped = false
@@ -39,6 +43,7 @@ export function testClaude(home: string, journal: Journal, token: string) {
     const record = read(join(dir, pid + '.json')) as Session
     if (
       record.pid !== pid ||
+      native?.excluded.includes(pid + ':' + record.procStart) ||
       !record.procStart ||
       record.peerProtocol !== 1 ||
       !/^[0-9a-f-]{36}$/.test(record.sessionId) ||
@@ -83,8 +88,7 @@ export function testClaude(home: string, journal: Journal, token: string) {
     if (verify(s).status !== 'idle') throw Error('Busy')
     const marker = '[Myrmivo receipt ' + randomUUID() + ']'
     const path = join(
-      home,
-      'claude',
+      profile,
       'projects',
       s.cwd.replace(/[^a-zA-Z0-9]/g, '-'),
       s.sessionId + '.jsonl',
@@ -149,8 +153,8 @@ export function testClaude(home: string, journal: Journal, token: string) {
       const busy = s.status !== 'idle'
       if (!active.has(s.pid)) {
         await api('session.register', id, {
-          name: 'claude-test-' + id.slice(-8),
-          description: 'Isolated Claude Code',
+          name: (native?.claude ? 'claude-' : 'claude-test-') + id.slice(-8),
+          description: native?.claude ? 'Claude Code' : 'Isolated Claude Code',
           busy,
         })
         active.set(s.pid, s)
@@ -186,7 +190,9 @@ export function testClaude(home: string, journal: Journal, token: string) {
               (d.author ? '@' + d.author : 'owner') +
               ']\n' +
               (d.author
-                ? 'If this is a question, return the answer in Myrmivo with myrmivo send "@' +
+                ? 'If this is a question, return the answer in Myrmivo with ' +
+                  executable +
+                  ' send "@' +
                   d.author +
                   ' <answer>" --reply-to ' +
                   d.message_id +
