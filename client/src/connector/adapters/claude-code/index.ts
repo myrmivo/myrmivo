@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { connect, type Socket } from 'node:net'
 import { once } from 'node:events'
-import { connection } from '../../server/connection.js'
+import { connection, lifecycle } from '../../server/connection.js'
 import { dispatch } from '../../delivery/dispatch.js'
 import type { Journal } from '../../journal/index.js'
 import { checkPeer, claudeProcess, parentSession } from '../../identity/peer.js'
@@ -40,6 +40,7 @@ export function testClaude(home: string, journal: Journal, token: string) {
   const executable = native?.claude ? "'" + join(home, 'bin/myrmivo') + "'" : 'myrmivo'
   const dir = join(profile, 'sessions')
   const api = connection(token)
+  const sessions = lifecycle(api)
   const active = new Map<number, Session>()
   let stopped = false
   let sessionErrors = 0
@@ -149,10 +150,9 @@ export function testClaude(home: string, journal: Journal, token: string) {
         )
       ) {
         active.delete(pid)
-        await api('session.unregister', s.sessionId).catch(() => {
-          sessionErrors++
-        })
+        sessions.remove(s.sessionId)
       }
+    sessionErrors += await sessions.flush()
     sessionErrors += await pollSessions(unique, async (s) => {
       if (stopped) return
       const id = s.sessionId
@@ -162,12 +162,12 @@ export function testClaude(home: string, journal: Journal, token: string) {
         const entry = native?.claude
           ? directoryEntry('claude', s.cwd, s.name, native.shareLabels)
           : { name: 'claude-test-' + id.slice(-8), description: 'Isolated Claude Code' }
-        await api('session.register', id, {
+        await sessions.register(id, {
           ...entry,
           busy,
         })
         active.set(s.pid, s)
-      } else await api('session.presence', id, { busy })
+      } else await sessions.presence(id, { busy }, () => active.delete(s.pid))
       if (busy || stopped || verify(s).status !== 'idle') return
       const d = (await api('sync', id, { journal_id: journal.id })) as {
         binding_id: string
@@ -245,9 +245,8 @@ export function testClaude(home: string, journal: Journal, token: string) {
       stopped = true
       clearTimeout(timer)
       await running
-      await Promise.allSettled(
-        [...active.values()].map((s) => api('session.unregister', s.sessionId)),
-      )
+      for (const s of active.values()) sessions.remove(s.sessionId)
+      await sessions.flush()
     },
   }
 }

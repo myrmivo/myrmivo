@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { realpathSync, lstatSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { canWake, queueEmpty, startTurn } from './wake.js'
-import { connection } from '../../server/connection.js'
+import { connection, lifecycle } from '../../server/connection.js'
 import { endpoint } from '../../mcp/server.js'
 import { dispatch } from '../../delivery/dispatch.js'
 import type { Journal } from '../../journal/index.js'
@@ -26,6 +26,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
     ? join(profile, 'app-server-control/app-server-control.sock')
     : join(home, 'run/codex.sock')
   const api = connection(token)
+  const sessions = lifecycle(api)
   const supportsBackground = new Set<string>()
   const descriptions = new Map<string, string>()
   const bindings = new Map<string, string>()
@@ -101,6 +102,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
       if (ws !== stream) return
       connected = false
       descriptions.clear()
+      for (const id of bindings.values()) sessions.remove(id)
       bindings.clear()
       supportsBackground.clear()
       waiting.clear()
@@ -156,7 +158,12 @@ export async function testCLI(home: string, journal: Journal, token: string) {
   const read = async (threadId: string) =>
     (await rpc('thread/read', { threadId, includeTurns: false })).thread
   async function poll() {
-    if (!connected) await attach()
+    const wasConnected = connected
+    if (!connected) {
+      sessionErrors += await sessions.flush()
+      if (stopped) return
+      await attach()
+    }
     if (!connected || stopped) return
     const page = (cursor: string | null) => rpc('thread/loaded/list', { cursor, limit: 100 })
     const loaded = await loadedThreads(page)
@@ -184,10 +191,10 @@ export async function testCLI(home: string, journal: Journal, token: string) {
         descriptions.delete(id)
         bindings.delete(id)
         supportsBackground.delete(id)
-        await api('session.unregister', binding).catch(() => {
-          sessionErrors++
-        })
+        sessions.remove(binding)
       }
+    if (wasConnected) sessionErrors += await sessions.flush()
+    if (!connected || stopped) return
     const views = new Map()
     if (native?.codex)
       sessionErrors += await pollSessions(loaded, async (id) => {
@@ -230,12 +237,12 @@ export async function testCLI(home: string, journal: Journal, token: string) {
         ? directoryEntry('codex', thread.cwd, thread.name, native.shareLabels)
         : { name: 'codex-test-' + id.slice(-8), description: 'Isolated Codex CLI' }
       if (!existing || descriptions.get(id) !== entry.description) {
-        const registered = await api('session.register', id, {
+        const registered = await sessions.register(id, {
           ...entry,
           busy,
         })
         if (stopped || !connected) {
-          await api('session.unregister', id)
+          sessions.remove(id)
           return
         }
         descriptions.set(id, entry.description)
@@ -247,11 +254,19 @@ export async function testCLI(home: string, journal: Journal, token: string) {
           supportsBackground.add(id)
       }
       if (existing || supportsBackground.has(id))
-        await api('session.presence', id, {
-          busy,
-          ...(supportsBackground.has(id) ? { background: !foreground.has(id) } : {}),
-        })
-      if (busy || stopped) return
+        await sessions.presence(
+          id,
+          {
+            busy,
+            ...(supportsBackground.has(id) ? { background: !foreground.has(id) } : {}),
+          },
+          () => {
+            bindings.delete(id)
+            descriptions.delete(id)
+            supportsBackground.delete(id)
+          },
+        )
+      if (busy || stopped || !connected) return
       if (!(await queueEmpty(rpc, id)) || stopped || !connected) return
       const offer = (await api('sync', id, { journal_id: journal.id })) as {
         binding_id: string
@@ -352,7 +367,8 @@ export async function testCLI(home: string, journal: Journal, token: string) {
       const ids = [...bindings.values()]
       ws?.terminate()
       await running
-      await Promise.allSettled(ids.map((id) => api('session.unregister', id)))
+      for (const id of ids) sessions.remove(id)
+      await sessions.flush()
     },
   }
 }
