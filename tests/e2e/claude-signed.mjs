@@ -150,11 +150,17 @@ try {
     record(child.pid, ids[i])
   }
   record(process.pid, randomUUID())
+  writeFileSync(join(sessions, '999999.json'), '{bad')
+
   adapter = testClaude(home, { id: 'fixture' }, token)
   await waitFor(() => live.size === 2)
   assert.equal(live.get(ids[0]), 'Claude Desktop')
   assert.equal(live.get(ids[1]), 'Claude Code')
   assert.equal(adapter.status().loaded, 2)
+  assert.equal(adapter.status().skipped.invalid_record, 1)
+  assert.equal(adapter.status().skipped.unverified, 1)
+  assert.match(adapter.status().hint, /Restart/)
+  assert.ok(!JSON.stringify(adapter.status()).includes(home))
   // Force the next signature refresh after removing only our isolated copy.
   const { unlinkSync } = await import('node:fs')
   await waitFor(() => existsSync(join(home, '1-started')))
@@ -169,10 +175,18 @@ try {
   }
   record(children[1].pid, ids[0])
   await waitFor(() => live.size === 0)
+  assert.equal(adapter.status().skipped.duplicate, 2)
   record(children[1].pid, ids[1])
   await waitFor(() => live.size === 2)
+  assert.equal(adapter.status().skipped.duplicate, 0)
   children[0].kill('SIGKILL')
   await waitFor(() => live.size === 1 && live.has(ids[1]))
+  assert.equal(adapter.status().skipped.inactive, 1)
+  await adapter.stop()
+  adapter = testClaude(home, { id: 'cold' }, token)
+  await waitFor(() => adapter.status().skipped.restart_required === 1)
+  assert.equal(adapter.status().loaded, 0)
+  assert.match(adapter.status().hint, /Restart/)
   assert.ok(requests.every((t) => t.startsWith('session.') || t === 'list'))
   console.log(
     'Signed Desktop + CLI registered. Untrusted PID, duplicate and closed session rejected.',

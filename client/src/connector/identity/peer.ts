@@ -62,7 +62,9 @@ async function signedClaude(pid: number) {
     const failure = error as { code?: number; stderr?: string }
     if (failure.code === 1 && failure.stderr?.trim() === pid + ': No such file or directory')
       throw new MissingImage()
-    throw error
+    throw new ImageFailure(
+      failure.code === 1 || failure.code === 3 ? 'unverified' : 'inspection_failed',
+    )
   }
 }
 
@@ -72,7 +74,16 @@ function processImage(pid: number) {
   return parseImage(pid, output)
 }
 
+export class ImageFailure extends Error {
+  readonly reason: 'inactive' | 'unverified' | 'inspection_failed'
+  constructor(reason: ImageFailure['reason']) {
+    super(reason)
+    this.reason = reason
+  }
+}
 export function parseImage(pid: number, output: string) {
+  for (const reason of ['inactive', 'unverified', 'inspection_failed'] as const)
+    if (output === pid + ' ' + reason) throw new ImageFailure(reason)
   const match = /^(\d+) (\d+\.\d{6} [0-9a-f]{40}) ([01])$/.exec(output)
   if (!match || match[1] !== String(pid)) throw Error('Unknown executable')
   return { key: pid + ' ' + match[2], desktop: match[3] === '1' }

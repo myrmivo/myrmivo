@@ -10,7 +10,13 @@ import { once } from 'node:events'
 import { connection, lifecycle } from '../../server/connection.js'
 import { dispatch } from '../../delivery/dispatch.js'
 import type { Journal } from '../../journal/index.js'
-import { checkPeer, claudeVerifier, parentSession } from '../../identity/peer.js'
+import {
+  checkPeer,
+  claudeVerifier,
+  parentSession,
+  MissingImage,
+  ImageFailure,
+} from '../../identity/peer.js'
 
 type Session = {
   name?: string
@@ -29,6 +35,17 @@ type Command = {
   message_id?: string
   reply_to_message_id?: string
 }
+function counts() {
+  return {
+    inactive: 0,
+    invalid_record: 0,
+    duplicate: 0,
+    unverified: 0,
+    restart_required: 0,
+    inspection_failed: 0,
+  }
+}
+class InvalidRecord extends Error {}
 function read(path: string) {
   const stat = lstatSync(path)
   if (!stat.isFile() || stat.uid !== process.getuid?.()) throw Error('Untrusted session file')
@@ -47,16 +64,30 @@ export function testClaude(home: string, journal: Journal, token: string) {
   let sessionErrors = 0
   const identify = claudeVerifier()
   async function current(pid: number) {
-    const record = read(join(dir, pid + '.json')) as Session
+    function session() {
+      try {
+        const record = read(join(dir, pid + '.json')) as Session
+        if (
+          !record ||
+          typeof record.messagingSocketPath !== 'string' ||
+          typeof record.sessionId !== 'string'
+        )
+          throw new InvalidRecord()
+        return record
+      } catch {
+        throw new InvalidRecord()
+      }
+    }
+    const record = session()
     if (
       record.pid !== pid ||
       !record.procStart ||
       record.peerProtocol !== 1 ||
       !/^[0-9a-f-]{36}$/.test(record.sessionId)
     )
-      throw Error('Invalid session')
+      throw new InvalidRecord()
     const image = await identify(pid)
-    const fresh = read(join(dir, pid + '.json')) as Session
+    const fresh = session()
     if (
       fresh.pid !== pid ||
       fresh.procStart !== record.procStart ||
@@ -64,7 +95,7 @@ export function testClaude(home: string, journal: Journal, token: string) {
       fresh.peerProtocol !== 1 ||
       fresh.messagingSocketPath !== record.messagingSocketPath
     )
-      throw Error('Session changed')
+      throw new InvalidRecord()
     return { ...fresh, image }
   }
   async function verify(s: LiveSession) {
@@ -149,7 +180,9 @@ export function testClaude(home: string, journal: Journal, token: string) {
       socket.destroy()
     }
   }
+  let skipped = counts()
   async function poll() {
+    const next = counts()
     const found: LiveSession[] = []
     if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
       const files = readdirSync(dir).filter((name) => /^[1-9]\d*\.json$/.test(name))
@@ -157,12 +190,23 @@ export function testClaude(home: string, journal: Journal, token: string) {
         const batch = await Promise.allSettled(
           files.slice(i, i + 4).map((name) => current(parseInt(name, 10))),
         )
-        for (const result of batch) if (result.status === 'fulfilled') found.push(result.value)
+        for (const result of batch) {
+          if (result.status === 'fulfilled') found.push(result.value)
+          else {
+            const error = result.reason
+            if (error instanceof MissingImage) next.restart_required++
+            else if (error instanceof ImageFailure) next[error.reason]++
+            else if (error instanceof InvalidRecord) next.invalid_record++
+            else next.inspection_failed++
+          }
+        }
       }
     }
     const unique = found.filter(
       (s) => found.filter((x) => x.sessionId === s.sessionId).length === 1,
     )
+    next.duplicate = found.length - unique.length
+    skipped = next
     for (const [pid, s] of active)
       if (
         !unique.some(
@@ -256,7 +300,8 @@ export function testClaude(home: string, journal: Journal, token: string) {
     try {
       await poll()
     } catch {
-      /* Retry discovery, never repeat a journaled send. */
+      skipped = { ...counts(), inspection_failed: 1 }
+      sessionErrors++
     }
     if (!stopped)
       timer = setTimeout(() => {
@@ -266,7 +311,14 @@ export function testClaude(home: string, journal: Journal, token: string) {
   let running = tick()
   return {
     command,
-    status: () => ({ loaded: active.size, sessionErrors }),
+    status: () => ({
+      loaded: active.size,
+      sessionErrors,
+      skipped,
+      ...(skipped.restart_required || skipped.unverified
+        ? { hint: 'Restart the missing Claude session using a signed Claude installation.' }
+        : {}),
+    }),
     stop: async () => {
       stopped = true
       clearTimeout(timer)
