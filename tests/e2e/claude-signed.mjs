@@ -67,6 +67,9 @@ try {
     format: 'esm',
     outfile,
   })
+  mkdirSync(join(home, 'native'))
+  const { copyFileSync } = await import('node:fs')
+  copyFileSync('client/dist/native/image', join(home, 'native/image'))
   const { testClaude } = await import(outfile)
   globalThis.fetch = async (_, options) => {
     const { type, request_id, payload } = JSON.parse(options.body)

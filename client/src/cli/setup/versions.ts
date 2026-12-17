@@ -48,6 +48,7 @@ export function stage() {
     'connector.mjs',
     'skills.mjs',
     addon,
+    ...(process.platform === 'darwin' ? ['native/image'] : []),
     'native/LICENSE',
     'compose.yaml',
   ]
@@ -60,6 +61,7 @@ export function stage() {
     const temp = mkdtempSync(join(home, 'versions/.stage-'))
     mkdirSync(join(temp, 'native'))
     for (const file of sources) copyFileSync(source(file), join(temp, file))
+    if (process.platform === 'darwin') chmodSync(join(temp, 'native/image'), 0o700)
     chmodSync(join(temp, 'cli.mjs'), 0o700)
     try {
       renameSync(temp, target)
@@ -101,10 +103,18 @@ export function stage() {
         throw Error('Installation changed during cleanup')
       const old = join(home, candidate)
       if (!lstatSync(join(old, 'native'), { throwIfNoEntry: false })?.isDirectory()) continue
-      if (!sources.every((file) => lstatSync(join(old, file), { throwIfNoEntry: false })?.isFile()))
+      const installed = sources.filter((f) => f !== 'native/image' || existsSync(join(old, f)))
+      if (
+        !installed.every((file) => lstatSync(join(old, file), { throwIfNoEntry: false })?.isFile())
+      )
         continue
-      if (readdirSync(old).length !== 5 || readdirSync(join(old, 'native')).length !== 2) continue
-      for (const file of sources) unlinkSync(join(old, file))
+      if (
+        readdirSync(old).length !== 5 ||
+        readdirSync(join(old, 'native')).length !==
+          installed.filter((f) => f.startsWith('native/')).length
+      )
+        continue
+      for (const file of installed) unlinkSync(join(old, file))
       rmdirSync(join(old, 'native'))
       rmdirSync(old)
     }

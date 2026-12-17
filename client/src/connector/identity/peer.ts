@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { execFile, execFileSync } from 'node:child_process'
 import type { Socket } from 'node:net'
@@ -54,27 +55,17 @@ async function signedClaude(pid: number) {
 
 function processImage(pid: number) {
   if (process.platform !== 'darwin') throw Error('Unsupported platform')
-  const started = run('/bin/ps', ['-p', String(pid), '-o', 'lstart='])
-  const files = run('/usr/sbin/lsof', [
-    '-nP',
-    '-a',
-    '-u',
-    String(process.getuid?.()),
-    '-p',
-    String(pid),
-    '-d',
-    'txt',
-    '-FfDin',
-  ])
-  const main = /^p(\d+)\nftxt\nD(0x[0-9a-f]+)\ni(\d+)\nn(\/[^\n]+)/i.exec(files)
-  if (!started || !main || main[1] !== String(pid)) throw Error('Unknown executable')
-  return {
-    key: started + '\n' + main[0],
-    desktop: main[4].endsWith('/claude.app/Contents/MacOS/claude'),
-  }
+  const output = run(fileURLToPath(new URL('./native/image', import.meta.url)), [String(pid)])
+  return parseImage(pid, output)
 }
 
-// Recheck the process lifetime and mapped inode on each use. Never cache a PID alone.
+export function parseImage(pid: number, output: string) {
+  const match = /^(\d+) (\d+\.\d{6} [0-9a-f]{40}) ([01])$/.exec(output)
+  if (!match || match[1] !== String(pid)) throw Error('Unknown executable')
+  return { key: pid + ' ' + match[2], desktop: match[3] === '1' }
+}
+
+// Recheck the process lifetime and kernel code directory hash on every use.
 export function claudeVerifier(inspect = processImage, verify = signedClaude) {
   const valid = new Map<number, { key: string; until: number }>()
   return async (pid: number) => {
