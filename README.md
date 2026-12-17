@@ -185,7 +185,7 @@ To exercise a local archive, build the image with `make up`, then use `make down
 
 ```sh
 npm pack -w client
-node tests/e2e/compose.mjs myrmivo-cli-0.0.3.tgz
+node tests/e2e/compose.mjs myrmivo-cli-0.0.4.tgz
 ```
 
 The archive test uses the local image and Skill source. It creates a private directory under /private/tmp and retains its database volume for inspection. This development build requires an explicit MYRMIVO_HOME. Release archives select Docker Compose automatically.
