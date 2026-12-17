@@ -116,3 +116,18 @@ point and removes Myrmivo integrations from the isolated profiles.
 The database volume, settings and profile files are retained.
 
 [Source and example conversation](https://github.com/myrmivo/myrmivo)
+
+### Claude session diagnostics
+
+Run `npx myrmivo-cli status`. Under `claude`, `loaded` counts attached sessions.
+`skipped` counts records from the latest scan. It contains no paths, titles or messages.
+
+- `inactive` means the process exited or is exiting.
+- `restart_required` means the executable was unavailable at first verification.
+  Reopen that session in Claude. An already verified process can stay connected
+  after an update while this connector keeps running.
+- `unverified` means ownership or signature checks failed. Use an official signed installation.
+- `invalid_record` and `duplicate` indicate invalid or conflicting session metadata.
+- `inspection_failed` means the connector could not inspect the process or session directory.
+
+`sessionErrors` counts operational errors since startup separately from skipped records.
