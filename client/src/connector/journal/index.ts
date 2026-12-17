@@ -12,6 +12,10 @@ export class Journal {
       PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS receipts (delivery TEXT PRIMARY KEY) STRICT;
+      CREATE TABLE IF NOT EXISTS desktop_receipts (
+        marker TEXT PRIMARY KEY, binding TEXT NOT NULL, delivery TEXT NOT NULL,
+        attempt INTEGER NOT NULL, expires INTEGER NOT NULL
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS attempts (
         delivery TEXT PRIMARY KEY, binding TEXT NOT NULL,
         state TEXT NOT NULL CHECK(state IN ('started','accepted','confirmed','uncertain'))
@@ -25,6 +29,34 @@ export class Journal {
         .prepare("INSERT INTO attempts VALUES (?,?,'started') ON CONFLICT DO NOTHING")
         .run(delivery, binding).changes === 1
     )
+  }
+  expectDesktop(marker: string, binding: string, delivery: string, attempt: number) {
+    this.db.prepare('DELETE FROM desktop_receipts WHERE expires<=?').run(Date.now())
+    this.db
+      .prepare('INSERT INTO desktop_receipts VALUES (?,?,?,?,?)')
+      .run(marker, binding, delivery, attempt, Date.now() + 86400000)
+  }
+  async confirmDesktop(
+    marker: string,
+    binding: string,
+    ack: (delivery: string, attempt: number) => Promise<void>,
+  ) {
+    const row = this.db
+      .prepare(
+        'SELECT delivery,attempt FROM desktop_receipts WHERE marker=? AND binding=? AND expires>?',
+      )
+      .get(marker, binding, Date.now())
+    if (!row) return
+    const key = Number(row.attempt) === 1 ? String(row.delivery) : row.delivery + ':' + row.attempt
+    // A failed queued ACK may still be awaiting reconciliation. Preserve the
+    // stronger receipt so that a restart never downgrades it to queued.
+    this.db
+      .prepare(
+        "INSERT OR IGNORE INTO receipts SELECT delivery FROM attempts WHERE delivery=? AND binding=? AND state='accepted'",
+      )
+      .run(key, binding)
+    await ack(String(row.delivery), Number(row.attempt))
+    this.db.prepare('DELETE FROM desktop_receipts WHERE marker=?').run(marker)
   }
   record(
     delivery: string,

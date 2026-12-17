@@ -70,7 +70,7 @@ export function endpoint(
       p.name === 'whoami' ? (result as { self: boolean }[]).find((x) => x.self) : result
     return { content: [{ type: 'text', text: JSON.stringify(output) }] }
   }
-  // Invoked exclusively by a trusted App Server event subscription.
+  // Invoked by the CLI subscription or verified Desktop rollout reader.
   async function complete(event: Event) {
     const proof = proofs.consume(event)
     if (!proof) return false

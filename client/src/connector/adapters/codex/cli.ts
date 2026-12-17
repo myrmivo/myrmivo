@@ -1,3 +1,4 @@
+import { desktop } from './desktop.js'
 import { directoryEntry } from '../../identity/name.js'
 import { pollSessions } from '../../delivery/poll.js'
 import { terminals, matchTerminals } from './terminal.js'
@@ -37,7 +38,8 @@ export async function testCLI(home: string, journal: Journal, token: string) {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
   }
   const secret = readFileSync(key, 'utf8')
-  const mcp = endpoint(secret, (id) => bindings.get(id), api)
+  let app: ReturnType<typeof desktop> | undefined
+  const mcp = endpoint(secret, (id) => bindings.get(id) ?? (app?.has(id) ? id : undefined), api)
   const port = Number(process.env.MYRMIVO_TEST_MCP_PORT || 17892)
   const config = mcpConfig(secret, port)
   const path = join(profile, 'config.toml')
@@ -47,6 +49,16 @@ export async function testCLI(home: string, journal: Journal, token: string) {
     throw Error('Existing Codex config differs')
   mcp.server.listen(port, '127.0.0.1')
   await once(mcp.server, 'listening')
+  if (native?.codex && native.desktopSince && process.platform === 'darwin')
+    app = desktop(
+      profile,
+      native.desktopSince,
+      !!native.shareLabels,
+      journal,
+      api,
+      mcp.complete,
+      (id) => bindings.has(id),
+    )
   let ws: WebSocket | undefined
   let stopped = false
   let sessionErrors = 0
@@ -349,11 +361,12 @@ export async function testCLI(home: string, journal: Journal, token: string) {
         running = tick()
       }, 1500)
   }
-  let running = tick()
+  let running = native?.desktopOnly ? Promise.resolve() : tick()
   return {
     status: () => ({
       connected,
       loaded: bindings.size,
+      desktop: app?.status(),
       sessionErrors,
       waitingForFirstMessage: waiting.size,
       observed,
@@ -366,7 +379,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
       mcp.server.close()
       const ids = [...bindings.values()]
       ws?.terminate()
-      await running
+      await Promise.all([running, app?.stop()])
       for (const id of ids) sessions.remove(id)
       await sessions.flush()
     },

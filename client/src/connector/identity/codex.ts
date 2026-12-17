@@ -28,7 +28,7 @@ type Pending = {
   expires: number
 }
 
-// The event must come from the trusted app-server subscription. Tool
+// The event must come from a trusted Codex event source. Tool
 // arguments never select the sender. Release a queued command only once.
 export class Proofs {
   private pending = new Map<string, Pending>()

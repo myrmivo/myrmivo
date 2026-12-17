@@ -1,3 +1,4 @@
+import { desktopBinary } from '../../ipc/desktop.ts'
 import { execFileSync } from 'node:child_process'
 import { randomUUID, createHash } from 'node:crypto'
 import {
@@ -65,9 +66,14 @@ export function installProfiles(
   codex?: string,
   claude?: string,
   shareLabels = false,
+  desktopOnly = false,
 ) {
   if (claude && /['\r\n]/.test(home)) throw Error('Unsupported CLI installation path')
   const p: Profiles = { since: Date.now(), shareLabels, codex, claude, excluded: [], skills: {} }
+  if (desktopOnly && codex) {
+    p.desktopOnly = true
+    p.desktopSince = p.since
+  }
   const file = join(home, 'profiles.json')
   const operations: (() => void)[] = []
   if (claude) {
@@ -132,6 +138,8 @@ export function installProfiles(
 }
 export async function connectProfiles(home: string, explicit = false) {
   let p = profiles(home)
+  const bundled = process.platform === 'darwin' && existsSync(desktopBinary)
+  const first = !p
   if (
     !p &&
     (explicit ||
@@ -145,7 +153,10 @@ export async function connectProfiles(home: string, explicit = false) {
         return false
       }
     }
-    const codex = found('codex') ? process.env.CODEX_HOME || join(homedir(), '.codex') : undefined
+    const cli = found('codex')
+    const desktopOnly = !cli && bundled
+    const codex =
+      desktopOnly || cli ? process.env.CODEX_HOME || join(homedir(), '.codex') : undefined
     const claude = found('claude')
       ? process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
       : undefined
@@ -155,13 +166,17 @@ export async function connectProfiles(home: string, explicit = false) {
     const terminal = createInterface({ input: process.stdin, output: process.stderr })
     try {
       console.error(
-        'Connect new CLI sessions across projects to one local #general. Messages can start model turns and incur costs.',
+        'Connect new sessions across projects to one local #general. Messages can start model turns and incur costs.',
       )
       if (codex)
         console.error(
-          'Codex CLI: ' +
+          (desktopOnly ? 'Codex Desktop: ' : 'Codex CLI: ') +
             codex +
-            ' — install Skill, enable Myrmivo list, whoami, status and send without prompts, start Codex daemon. Loaded chats can receive messages and start paid background turns even after closing the terminal. Stop Myrmivo to pause delivery.',
+            ' — install Skill, enable Myrmivo list, whoami, status and send without prompts.' +
+            (desktopOnly
+              ? ' Read local session metadata and recent log events to verify tool calls and delivery.'
+              : ' Start Codex daemon.') +
+            ' Loaded chats can receive messages and start paid background turns even after closing the terminal. Stop Myrmivo to pause delivery.',
         )
       if (claude)
         console.error(
@@ -182,10 +197,33 @@ export async function connectProfiles(home: string, explicit = false) {
     } finally {
       terminal.close()
     }
-    installProfiles(home, codex, claude, shareLabels)
+    installProfiles(home, codex, claude, shareLabels, desktopOnly)
     p = profiles(home)
   }
-  if (p?.codex) {
+  if (p?.codex && bundled && !p.desktopSince && (first || explicit) && process.stdin.isTTY) {
+    const terminal = createInterface({ input: process.stdin, output: process.stderr })
+    try {
+      console.error(
+        'Experimental Codex Desktop in ChatGPT for Mac uses the same four tools and permissions. Myrmivo checks open files and recent local chat log events for presence, delivery and sender verification. New loaded chats can start paid turns in the background.',
+      )
+      if (
+        /^y(es)?$/i.test(
+          (await terminal.question('Connect new Codex Desktop chats too? [y/N] ')).trim(),
+        )
+      ) {
+        const file = join(home, 'profiles.json')
+        const old = read(file)
+        if (old !== JSON.stringify(p)) throw Error('Profile changed during setup')
+        p.desktopSince = Date.now()
+        replace(file, old, JSON.stringify(p))
+      }
+    } finally {
+      terminal.close()
+    }
+  }
+  if (p?.desktopSince)
+    console.error('Restart ChatGPT, open a new Codex Desktop chat and send its first message.')
+  if (p?.codex && !p.desktopOnly) {
     const socket = join(p.codex, 'app-server-control/app-server-control.sock')
     if (!existsSync(socket))
       execFileSync('codex', ['app-server', 'daemon', 'start'], {
@@ -194,10 +232,10 @@ export async function connectProfiles(home: string, explicit = false) {
         timeout: 60000,
       })
   }
-  if (p?.codex || p?.claude)
+  if ((p?.codex && !p.desktopOnly) || p?.claude)
     console.error(
       'Open a new chat in your project using ' +
-        [p.codex && 'codex', p.claude && 'claude'].filter(Boolean).join(' or ') +
+        [p.codex && !p.desktopOnly && 'codex', p.claude && 'claude'].filter(Boolean).join(' or ') +
         '. Send a first message to register.',
     )
 }

@@ -3,6 +3,8 @@ import { join } from 'node:path'
 
 export type Profiles = {
   shareLabels?: boolean
+  desktopSince?: number
+  desktopOnly?: boolean
   since: number
   codex?: string
   claude?: string

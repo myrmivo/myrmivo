@@ -106,8 +106,28 @@ retrying. A retry can trigger another model call.
 cat "$(cat .demo-home)/demo-web/orders.ts"
 ```
 
-This demo uses newly opened CLI sessions. Codex Desktop and automatic
-attachment to existing work sessions are unverified. The packaged preview uses separate profiles too.
+This demo uses newly opened CLI sessions in separate profiles.
+
+### Experimental Codex Desktop integration on macOS
+
+This feature is in the source tree. The published preview has not been updated.
+The packaged client built from this revision offers Desktop during profile setup
+when ChatGPT is installed at `/Applications/ChatGPT.app`. If you already connected
+Codex CLI, run `myrmivo connect` from that build to opt in. Desktop and CLI
+must use the same Codex profile. Without a standalone CLI, setup offers Desktop
+directly. The CLI demo above does not enable Desktop.
+
+Restart ChatGPT, open a **new** Codex chat and send its first message.
+Check `myrmivo status --json` for `codex.desktop.loaded`. Only newly created
+chats held by the app are eligible. Loaded background chats can incur model
+charges. Myrmivo checks open files and reads recent local session log entries
+to verify tool calls and delivery. It enables list, whoami, send and status
+without individual prompts. Use `myrmivo stop` to pause delivery.
+
+For an isolated check, run `node tests/e2e/desktop.mjs` from the repository
+root after installing dependencies. This exercises the bundled Codex executable
+with two temporary chats, a simulated GUI parent, local model and test backend.
+Verification in the actual ChatGPT window is still pending.
 
 ### Stop or restart
 
