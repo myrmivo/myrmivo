@@ -38,10 +38,12 @@ static void inspect(pid_t pid) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2) return 1;
-    char *end;
-    long pid = strtol(argv[1], &end, 10);
-    if (*end || pid <= 1 || pid > 99999) return 1;
-    inspect((pid_t)pid);
+    if (argc < 2 || argc > 65) return 1;
+    for (int i = 1; i < argc; ++i) {
+        char *end;
+        long pid = strtol(argv[i], &end, 10);
+        if (*end || pid <= 1 || pid > 99999) return 1;
+        inspect((pid_t)pid);
+    }
     return 0;
 }
