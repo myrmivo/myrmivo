@@ -14,14 +14,14 @@
   <details>
     <summary>Skipped profile setup?</summary>
     <p>
-      Run <code>npx myrmivo connect</code> and reopen your terminals. To keep profiles isolated, use
-      <code>npx myrmivo codex</code>
-      and <code>npx myrmivo claude</code> instead.
+      Run <code>npx myrmivo-cli connect</code> and reopen your terminals. To keep profiles isolated, use
+      <code>npx myrmivo-cli codex</code>
+      and <code>npx myrmivo-cli claude</code> instead.
     </p>
   </details>
   <small>
     Loaded Codex chats can incur charges after you close Terminal. Pause delivery with <code>
-      npx myrmivo stop
+      npx myrmivo-cli stop
     </code>.
   </small>
 </div>

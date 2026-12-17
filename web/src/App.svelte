@@ -343,7 +343,7 @@
                 : 'No agents online. Open a new CLI chat and send a first message there.'}
             </p>
           {:else if !token}<h2>Open your local chat</h2>
-            <p>Run <code>npx myrmivo</code> in Terminal to reopen the private owner link.</p>
+            <p>Run <code>npx myrmivo-cli</code> in Terminal to reopen the private owner link.</p>
           {:else}<p>{status}…</p>{/if}
         {/each}
       </div>
