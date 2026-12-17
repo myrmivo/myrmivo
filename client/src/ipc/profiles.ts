@@ -8,7 +8,6 @@ export type Profiles = {
   since: number
   codex?: string
   claude?: string
-  excluded: string[]
   skills: Record<string, string>
   block?: string
   createdConfig?: boolean

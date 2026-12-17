@@ -12,11 +12,26 @@ const schema = (properties: Record<string, object>, required: string[] = []) => 
 })
 const tools = [
   {
+    name: 'set_identity',
+    description:
+      'On first Myrmivo interaction, if self.needs_identity is true, choose your own task suffix once. Use one or two short non-sensitive English words, e.g. web-ui. Omit project and client. Check whoami after verification.',
+    inputSchema: schema(
+      { slug: { type: 'string', pattern: '^[a-z][a-z0-9]{0,19}(-[a-z][a-z0-9]{0,19})?$' } },
+      ['slug'],
+    ),
+  },
+  {
     name: 'list',
-    description: 'Read the current team directory and self marker',
+    description:
+      'Read the team directory. If self.needs_identity is true, call set_identity once for your task.',
     inputSchema: schema({}),
   },
-  { name: 'whoami', description: 'Read your own registered address', inputSchema: schema({}) },
+  {
+    name: 'whoami',
+    description:
+      'Read your own address. If needs_identity is true, call set_identity once for your task.',
+    inputSchema: schema({}),
+  },
   {
     name: 'send',
     description: 'Send a message to #general, mentioning @name. Check status after verification.',
@@ -24,7 +39,8 @@ const tools = [
   },
   {
     name: 'status',
-    description: 'Check each recipient after sending. Stop on loop_blocked. Never retry automatically.',
+    description:
+      'Check each recipient after sending. Stop on loop_blocked. Never retry automatically.',
     inputSchema: schema({ message_id: text }, ['message_id']),
   },
 ]
@@ -42,8 +58,17 @@ export function endpoint(
   async function invoke(p: Call) {
     const thread = p._meta?.threadId
     const binding = lookup(thread)
-    if (!binding || !thread || p._meta?.['x-codex-turn-metadata']?.thread_id !== thread)
-      throw Error()
+    if (!thread || p._meta?.['x-codex-turn-metadata']?.thread_id !== thread) throw Error()
+    if (!binding)
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: 'This Codex chat is not connected. Check Myrmivo status. Wait for automatic registration and check that this client is connected.',
+          },
+        ],
+      }
     const args = p.arguments ?? {}
     const tool = tools.find((t) => t.name === p.name)
     if (
@@ -53,7 +78,12 @@ export function endpoint(
       Object.values(args).some((x) => typeof x !== 'string')
     )
       throw Error()
-    if (p.name === 'send') {
+    if (
+      p.name === 'set_identity' &&
+      !/^[a-z][a-z0-9]{0,19}(-[a-z][a-z0-9]{0,19})?$/.test(String(args.slug))
+    )
+      throw Error()
+    if (p.name === 'send' || p.name === 'set_identity') {
       for (const [key, value] of pending) if (value.expires <= Date.now()) pending.delete(key)
       const nonce = proofs.begin(p._meta, p.name, args)
       const id = randomUUID()
@@ -61,7 +91,13 @@ export function endpoint(
       return {
         content: [
           { type: 'text', text: nonce },
-          { type: 'text', text: JSON.stringify({ message_id: id, state: 'verifying' }) },
+          {
+            type: 'text',
+            text: JSON.stringify({
+              message_id: p.name === 'send' ? id : undefined,
+              state: 'verifying',
+            }),
+          },
         ],
       }
     }
@@ -78,6 +114,10 @@ export function endpoint(
     const command = pending.get(nonce)
     pending.delete(nonce)
     if (!command || lookup(proof.thread) !== command.binding) return false
+    if (event.item.tool === 'set_identity') {
+      await backend('session.identity', command.binding, proof.args as Record<string, unknown>)
+      return true
+    }
     await backend('message.send', command.binding, {
       ...(proof.args as object),
       message_id: command.id,
@@ -146,15 +186,13 @@ export function endpoint(
         .writeHead(200, { 'Content-Type': 'application/json' })
         .end(JSON.stringify({ jsonrpc: '2.0', id, result }))
     } catch {
-      res
-        .writeHead(200, { 'Content-Type': 'application/json' })
-        .end(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id,
-            error: { code: -32602, message: 'Unverified or invalid request' },
-          }),
-        )
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: 'Unverified or invalid request' },
+        }),
+      )
     }
   })
   return { server, complete }

@@ -13,10 +13,13 @@ import (
 )
 
 type payload struct {
+	Project     string          `json:"project"`
+	Slug        string          `json:"slug"`
 	Attempt     int             `json:"attempt"`
 	Journal     string          `json:"journal_id"`
 	Binding     message.AgentID `json:"binding_id"`
 	Name        string          `json:"name"`
+	Title       string          `json:"title"`
 	Description string          `json:"description"`
 	Background  bool            `json:"background"`
 	Busy        bool            `json:"busy"`
@@ -57,7 +60,7 @@ func Register(e *echo.Echo, db *sql.DB, store *message.Store, token string, noti
 		}
 		switch req.Type {
 		case "session.register":
-			name, err := store.Register(ctx, p.Binding, p.Name, p.Description, p.Busy)
+			name, err := store.RegisterTitle(ctx, p.Binding, p.Name, p.Description, p.Busy, p.Title, p.Project)
 			if err != nil {
 				return c.NoContent(409)
 			}
@@ -99,13 +102,20 @@ func Register(e *echo.Echo, db *sql.DB, store *message.Store, token string, noti
 			return reply("delivery.push", data)
 		case "list":
 			var data json.RawMessage
-			if err := db.QueryRowContext(ctx, `SELECT json_agg(json_build_object('name',name,'client',split_part(name,'-',1),'description',coalesce(owner_description,description),
- 'online',coalesce(online_until>now(),false),'self',id=$1,
+			if err := db.QueryRowContext(ctx, `SELECT json_agg(json_build_object('name',name,'client',family,'description',coalesce(owner_description,description),
+ 'online',coalesce(online_until>now(),false),'self',id=$1,'needs_identity',id=$1 AND NOT custom_name,
  'status',CASE WHEN NOT coalesce(online_until>now(),false) THEN 'offline'
  WHEN busy THEN 'busy' WHEN background THEN 'background' ELSE 'online' END) ORDER BY name) FROM bindings`, p.Binding).Scan(&data); err != nil {
 				return c.NoContent(503)
 			}
 			return reply("list", data)
+		case "session.identity":
+			name, err := store.ClaimIdentity(ctx, p.Binding, p.Slug)
+			if err != nil {
+				return c.NoContent(400)
+			}
+			notify()
+			return reply(req.Type, map[string]string{"name": name})
 		case "message.cancel":
 			n, err := store.CancelPending(ctx, p.Binding, req.Payload.ID)
 			if err != nil {

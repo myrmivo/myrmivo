@@ -26,6 +26,8 @@ type request struct {
 	ID      string `json:"request_id"`
 	Payload struct {
 		Name        string  `json:"name"`
+		Title       *string `json:"title"`
+		Address     string  `json:"address"`
 		Description *string `json:"description"`
 		Delivery    string  `json:"delivery_id"`
 		Attempt     int     `json:"attempt"`
@@ -52,7 +54,7 @@ func (h *hub) notify() {
 }
 
 const snapshot = `SELECT json_build_object(
- 'agents',coalesce((SELECT json_agg(json_build_object('name',name,'description',coalesce(owner_description,description),'online',coalesce(online_until>now(),false),'busy',busy,'background',background) ORDER BY name) FROM bindings),'[]'),
+ 'agents',coalesce((SELECT json_agg(json_build_object('name',name,'title',coalesce(owner_title,title),'automatic',title,'custom',owner_title IS NOT NULL,'description',coalesce(owner_description,description),'online',coalesce(online_until>now(),false),'busy',busy,'background',background) ORDER BY name) FROM bindings),'[]'),
  'messages',coalesce((SELECT json_agg(json_build_object('id',m.id,'thread',thread_id,'parent',reply_to_message_id,'author',coalesce(b.name,'You'),'body',body,'created',created_at,'unknown',unknown_names,
  'empty',(cardinality(unknown_names)>0 OR coalesce((request->>'team')::boolean,false)) AND NOT EXISTS(SELECT 1 FROM deliveries WHERE message_id=m.id),
  'deliveries',coalesce((SELECT json_agg(json_build_object('id',d.id,'attempt',d.attempt,'retryable',d.state='uncertain' AND d.expires_at>now(),'name',a.name,'state',d.state,'cancellable',d.state='pending' AND d.offered_at IS NULL AND d.expires_at>now()) ORDER BY a.name) FROM deliveries d JOIN bindings a ON a.id=d.binding_id WHERE d.message_id=m.id),'[]')) ORDER BY seq)
@@ -82,6 +84,16 @@ func Register(ctx context.Context, e *echo.Echo, db *sql.DB, store *message.Stor
 				return c.NoContent(503)
 			}
 			return reply("sync", raw)
+		case "agent.edit":
+			p := req.Payload
+			if err := store.EditAgent(r.Context(), p.Name, p.Address, p.Title); err != nil {
+				if errors.Is(err, message.ErrAddress) || errors.Is(err, sql.ErrNoRows) {
+					return c.NoContent(409)
+				}
+				return c.NoContent(400)
+			}
+			h.notify()
+			return reply(req.Type, nil)
 		case "agent.describe", "agent.description.reset":
 			p := req.Payload
 			if (req.Type == "agent.describe") != (p.Description != nil) {

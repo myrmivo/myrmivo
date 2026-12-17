@@ -28,7 +28,7 @@ async function run() {
     return (
       'Usage: ' +
       pkg.name +
-      ' [--help | --version | start | connect | codex [resume [@name|UUID] | allow-myrmivo | revoke-myrmivo] | claude | status | stop | uninstall | list | whoami | send TEXT [--reply-to ID] | status ID] [--json]'
+      ' [--help | --version | start | connect | codex [resume [@name|UUID] | allow-myrmivo | revoke-myrmivo] | claude | status | stop | uninstall | list | whoami | set_identity SLUG | send TEXT [--reply-to ID] | status ID] [--json]'
     )
   const command = positionals.join(' ')
   const ref = (pkg as { myrmivo?: { ref?: string } }).myrmivo?.ref
@@ -51,7 +51,7 @@ async function run() {
   if (
     command === 'list' ||
     command === 'whoami' ||
-    (positionals.length === 2 && ['send', 'status'].includes(positionals[0]))
+    (positionals.length === 2 && ['send', 'status', 'set_identity'].includes(positionals[0]))
   )
     return agent(positionals[0], positionals[1], values['reply-to'])
   const managed = releaseBuild || process.env.MYRMIVO_TEST_COMPOSE === '1'

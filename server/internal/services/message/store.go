@@ -105,6 +105,18 @@ func (s *Store) Save(ctx context.Context, author AgentID, in Send) (Receipt, err
 			online = append(online, b.ID)
 		}
 	}
+	if len(in.Names) > 0 {
+		var aliases []struct {
+			ID   AgentID
+			Name string
+		}
+		if err = tx.SelectContext(ctx, &aliases, "SELECT binding_id AS id,name FROM address_history"); err != nil {
+			return Receipt{}, err
+		}
+		for _, a := range aliases {
+			names[a.Name] = a.ID
+		}
+	}
 	m.Personal, m.Unknown = Resolve(in.Names, names)
 	var history []Message
 	if m.Thread != "" && !m.Team && len(in.Names) == 0 && author == "" {

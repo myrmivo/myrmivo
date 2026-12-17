@@ -26,7 +26,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
   const configuredSocket = shared
     ? join(profile, 'app-server-control/app-server-control.sock')
     : join(home, 'run/codex.sock')
-  const api = connection(token)
+  const api = connection(token, !native?.codex || !!native.shareLabels)
   const sessions = lifecycle(api)
   const supportsBackground = new Set<string>()
   const descriptions = new Map<string, string>()
@@ -50,14 +50,8 @@ export async function testCLI(home: string, journal: Journal, token: string) {
   mcp.server.listen(port, '127.0.0.1')
   await once(mcp.server, 'listening')
   if (native?.codex && native.desktopSince && process.platform === 'darwin')
-    app = desktop(
-      profile,
-      native.desktopSince,
-      !!native.shareLabels,
-      journal,
-      api,
-      mcp.complete,
-      (id) => bindings.has(id),
+    app = desktop(profile, !!native.shareLabels, journal, api, mcp.complete, (id) =>
+      bindings.has(id),
     )
   let ws: WebSocket | undefined
   let stopped = false
@@ -190,12 +184,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
         const marker = lstatSync(join(profile, 'tui-thread-reference-capabilities', id), {
           throwIfNoEntry: false,
         })
-        if (
-          !marker?.isFile() ||
-          marker.uid !== process.getuid?.() ||
-          marker.birthtimeMs < native.since
-        )
-          loaded.delete(id)
+        if (!marker?.isFile() || marker.uid !== process.getuid?.()) loaded.delete(id)
       }
     for (const id of waiting) if (!loaded.has(id)) waiting.delete(id)
     for (const [id, binding] of bindings)
@@ -248,7 +237,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
       const entry = native?.codex
         ? directoryEntry('codex', thread.cwd, thread.name, native.shareLabels)
         : { name: 'codex-test-' + id.slice(-8), description: 'Isolated Codex CLI' }
-      if (!existing || descriptions.get(id) !== entry.description) {
+      if (!existing || descriptions.get(id) !== JSON.stringify(entry)) {
         const registered = await sessions.register(id, {
           ...entry,
           busy,
@@ -257,7 +246,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
           sessions.remove(id)
           return
         }
-        descriptions.set(id, entry.description)
+        descriptions.set(id, JSON.stringify(entry))
         bindings.set(id, id)
         if (
           native?.codex &&

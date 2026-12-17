@@ -69,26 +69,13 @@ export function installProfiles(
   desktopOnly = false,
 ) {
   if (claude && /['\r\n]/.test(home)) throw Error('Unsupported CLI installation path')
-  const p: Profiles = { since: Date.now(), shareLabels, codex, claude, excluded: [], skills: {} }
+  const p: Profiles = { since: Date.now(), shareLabels, codex, claude, skills: {} }
   if (desktopOnly && codex) {
     p.desktopOnly = true
     p.desktopSince = p.since
   }
   const file = join(home, 'profiles.json')
   const operations: (() => void)[] = []
-  if (claude) {
-    const dir = join(claude, 'sessions')
-    if (existsSync(dir))
-      for (const name of readdirSync(dir)) {
-        if (!/^\d+\.json$/.test(name)) continue
-        try {
-          const s = JSON.parse(read(join(dir, name)))
-          p.excluded.push(s.pid + ':' + s.procStart)
-        } catch {
-          /* stale */
-        }
-      }
-  }
   for (const profile of [codex, claude]) {
     if (!profile) continue
     safeDir(profile)
@@ -100,6 +87,7 @@ export function installProfiles(
     let source = read(join(home, 'claude/skills/myrmivo/SKILL.md'))
     if (profile === claude)
       source = source
+        .replaceAll('myrmivo set_identity', "'" + join(home, 'bin/myrmivo') + "' set_identity")
         .replaceAll('myrmivo send', "'" + join(home, 'bin/myrmivo') + "' send")
         .replace(
           'installed myrmivo executable',
@@ -166,7 +154,7 @@ export async function connectProfiles(home: string, explicit = false) {
     const terminal = createInterface({ input: process.stdin, output: process.stderr })
     try {
       console.error(
-        'Connect new sessions across projects to one local #general. Messages can start model turns and incur costs.',
+        'Connect all open and future supported sessions across projects to one local #general. Messages can start model turns and incur costs.',
       )
       if (codex)
         console.error(
@@ -182,10 +170,10 @@ export async function connectProfiles(home: string, explicit = false) {
         console.error(
           'Claude Code: ' +
             claude +
-            ' — install Skill and connect new sessions. Claude permissions still apply.',
+            ' — install Skill and connect open and future sessions. Claude permissions still apply.',
         )
       console.error(
-        'Agent addresses and descriptions can include project folder and chat title words visible across projects. Choose private to omit both. Existing addresses stay fixed.',
+        'The owner can see full chat titles. Project names and short task addresses are visible across projects. Choose private to omit both. Existing addresses stay fixed.',
       )
       const answer = await terminal.question('Connect these profiles? [y/private/N] ')
       shareLabels = /^y(es)?$/i.test(answer.trim())
@@ -204,11 +192,13 @@ export async function connectProfiles(home: string, explicit = false) {
     const terminal = createInterface({ input: process.stdin, output: process.stderr })
     try {
       console.error(
-        'Experimental Codex Desktop in ChatGPT for Mac uses the same four tools and permissions. Myrmivo checks open files and recent local chat log events for presence, delivery and sender verification. New loaded chats can start paid turns in the background.',
+        'Experimental Codex Desktop in ChatGPT for Mac uses the same tools and permissions. Myrmivo checks open files and recent local chat log events for presence, delivery and sender verification. Existing and new loaded chats can start paid turns in the background.',
       )
       if (
         /^y(es)?$/i.test(
-          (await terminal.question('Connect new Codex Desktop chats too? [y/N] ')).trim(),
+          (
+            await terminal.question('Connect open and future Codex Desktop chats too? [y/N] ')
+          ).trim(),
         )
       ) {
         const file = join(home, 'profiles.json')
@@ -222,7 +212,9 @@ export async function connectProfiles(home: string, explicit = false) {
     }
   }
   if (p?.desktopSince)
-    console.error('Restart ChatGPT, open a new Codex Desktop chat and send its first message.')
+    console.error(
+      'Loaded Desktop chats connect automatically. Restart ChatGPT if the tools are missing.',
+    )
   if (p?.codex && !p.desktopOnly) {
     const socket = join(p.codex, 'app-server-control/app-server-control.sock')
     if (!existsSync(socket))
@@ -234,7 +226,7 @@ export async function connectProfiles(home: string, explicit = false) {
   }
   if ((p?.codex && !p.desktopOnly) || p?.claude)
     console.error(
-      'Open a new chat in your project using ' +
+      'Open sessions connect automatically. Start new chats with ' +
         [p.codex && !p.desktopOnly && 'codex', p.claude && 'claude'].filter(Boolean).join(' or ') +
         '. Send a first message to register.',
     )

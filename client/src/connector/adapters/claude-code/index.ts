@@ -39,7 +39,7 @@ export function testClaude(home: string, journal: Journal, token: string) {
   const profile = native?.claude || join(home, 'claude')
   const executable = native?.claude ? "'" + join(home, 'bin/myrmivo') + "'" : 'myrmivo'
   const dir = join(profile, 'sessions')
-  const api = connection(token)
+  const api = connection(token, !native?.claude || !!native.shareLabels)
   const sessions = lifecycle(api)
   const active = new Map<number, Session>()
   let stopped = false
@@ -48,7 +48,6 @@ export function testClaude(home: string, journal: Journal, token: string) {
     const record = read(join(dir, pid + '.json')) as Session
     if (
       record.pid !== pid ||
-      native?.excluded.includes(pid + ':' + record.procStart) ||
       !record.procStart ||
       record.peerProtocol !== 1 ||
       !/^[0-9a-f-]{36}$/.test(record.sessionId) ||
@@ -75,6 +74,8 @@ export function testClaude(home: string, journal: Journal, token: string) {
     if ([...active.values()].filter((x) => x.sessionId === s.sessionId).length !== 1)
       throw Error('Ambiguous binding')
     const binding = s.sessionId
+    if (data.command === 'set_identity' && typeof data.body === 'string')
+      return api('session.identity', binding, { slug: data.body })
     if (data.command === 'send' && typeof data.body === 'string')
       return api('message.send', binding, {
         body: data.body,
@@ -85,6 +86,14 @@ export function testClaude(home: string, journal: Journal, token: string) {
       return api('status', binding, { message_id: data.message_id })
     if (data.command === 'list' || data.command === 'whoami') {
       const list = (await api('list', binding)) as { self: boolean }[]
+      for (const row of list)
+        if (row.self && (row as { needs_identity?: boolean }).needs_identity)
+          Object.assign(row, {
+            identity_hint:
+              'Choose one or two safe English words for your own task. Run ' +
+              executable +
+              ' set_identity task-slug once.',
+          })
       return data.command === 'list' ? list : list.find((a) => a.self)
     }
     throw Error('Unsupported command')

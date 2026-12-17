@@ -1,11 +1,19 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { join, basename } from 'node:path'
-import { constants, openSync, fstatSync, readSync, closeSync, realpathSync } from 'node:fs'
+import {
+  constants,
+  openSync,
+  lstatSync,
+  fstatSync,
+  readSync,
+  closeSync,
+  realpathSync,
+} from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { desktopApp, desktopBinary } from '../../../ipc/desktop.js'
-import { directoryEntry } from '../../identity/name.js'
+import { desktopEntry } from '../../identity/name.js'
 import type { Event } from '../../identity/codex.js'
 import { lifecycle, type connection } from '../../server/connection.js'
 import { dispatch } from '../../delivery/dispatch.js'
@@ -83,12 +91,12 @@ export async function discover(
 
 // Only inspect recent structured events of opted-in chats. Never use message text
 // as evidence of a tool call, or accept a rollout opened through a symlink.
-export function snapshot(chat: Chat, since: number) {
+export function snapshot(chat: Chat) {
   if (realpathSync(chat.path) !== chat.path) throw Error('Invalid rollout')
   const fd = openSync(chat.path, constants.O_RDONLY | constants.O_NOFOLLOW)
   try {
     const stat = fstatSync(fd)
-    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.birthtimeMs < since) return
+    if (!stat.isFile() || stat.uid !== process.getuid?.()) return
     const read = (pos: number, n: number) => {
       const buf = Buffer.alloc(n)
       if (readSync(fd, buf, 0, n, pos) !== n) throw Error('Rollout changed')
@@ -98,7 +106,6 @@ export function snapshot(chat: Chat, since: number) {
     if (
       first.type !== 'session_meta' ||
       first.payload.id !== chat.id ||
-      Date.parse(first.payload.timestamp) < since ||
       !Number.isFinite(Date.parse(first.payload.timestamp)) ||
       typeof first.payload.source === 'object'
     )
@@ -132,7 +139,7 @@ export function snapshot(chat: Chat, since: number) {
         p.thread_id === chat.id &&
         p.item?.type === 'McpToolCall' &&
         p.item.server === 'myrmivo' &&
-        p.item.tool === 'send'
+        ['send', 'set_identity'].includes(p.item.tool)
       )
         events.push({
           threadId: chat.id,
@@ -177,9 +184,61 @@ type Offer = {
   author?: string
   body: string
 }
+// Prefer explicit native names. Never fall back to threads.title (which can be a prompt).
+export function desktopTitles(profile: string, ids: Set<string>) {
+  const titles = new Map<string, string>()
+  if (!ids.size) return titles
+  try {
+    const fd = openSync(
+      join(profile, 'session_index.jsonl'),
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    )
+    try {
+      const st = fstatSync(fd)
+      if (!st.isFile() || st.uid !== process.getuid?.()) return titles
+      const buf = Buffer.alloc(Math.min(st.size, 2 ** 20))
+      const n = readSync(fd, buf, 0, buf.length, st.size - buf.length)
+      const lines = buf.toString('utf8', 0, n).split('\n')
+      if (st.size > buf.length) lines.shift()
+      for (const line of lines) {
+        if (!line) continue
+        try {
+          const row = JSON.parse(line)
+          if (ids.has(row.id) && typeof row.thread_name === 'string')
+            titles.set(row.id, row.thread_name)
+        } catch {
+          /* incomplete or unsupported record */
+        }
+      }
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    /* optional metadata */
+  }
+  try {
+    const path = join(profile, 'state_5.sqlite')
+    const stat = lstatSync(path, { throwIfNoEntry: false })
+    if (stat?.isFile() && stat.uid === process.getuid?.()) {
+      const db = new DatabaseSync(path, { readOnly: true })
+      try {
+        const query = db.prepare('SELECT name FROM threads WHERE id=? AND archived=0')
+        for (const id of ids) {
+          const name = query.get(id)?.name
+          if (typeof name === 'string' && name.trim()) titles.set(id, name)
+        }
+      } finally {
+        db.close()
+      }
+    }
+  } catch {
+    /* Older clients may only expose the index. */
+  }
+  return titles
+}
+
 export function desktop(
   profile: string,
-  since: number,
   labels: boolean,
   journal: Journal,
   api: ReturnType<typeof connection>,
@@ -187,7 +246,7 @@ export function desktop(
   cli: (id: string) => boolean,
   io = { discover, snapshot, empty, enqueue },
 ) {
-  const active = new Set<string>()
+  const active = new Map<string, string>()
   const sessions = lifecycle(api)
   let stopped = false,
     errors = 0,
@@ -203,7 +262,7 @@ export function desktop(
     for (const c of chats) {
       if (cli(c.id)) continue
       try {
-        const view = io.snapshot(c, since)
+        const view = io.snapshot(c)
         if (view) views.set(c.id, view)
       } catch {
         errors++
@@ -215,6 +274,7 @@ export function desktop(
         if (!cli(id)) sessions.remove(id)
       }
     errors += await sessions.flush()
+    const titles = labels ? desktopTitles(profile, new Set(views.keys())) : undefined
     errors += await pollSessions(chats, async (c) => {
       const id = c.id
       const view = views.get(id)
@@ -225,14 +285,10 @@ export function desktop(
       } catch {
         errors++
       }
-      if (!active.has(id)) {
-        const entry = directoryEntry('codex', view.cwd, undefined, labels)
-        await sessions.register(id, {
-          ...entry,
-          description: entry.description.replace('Codex CLI', 'Codex Desktop'),
-          busy,
-        })
-        active.add(id)
+      const entry = desktopEntry(view.cwd, titles?.get(id), labels)
+      if (active.get(id) !== JSON.stringify(entry)) {
+        await sessions.register(id, { ...entry, busy })
+        active.set(id, JSON.stringify(entry))
       } else await sessions.presence(id, { busy }, () => active.delete(id))
       if (stopped || cli(id)) return
       for (const event of view.events) if (await complete(event)) verified++
@@ -247,7 +303,7 @@ export function desktop(
       const current = (await io.discover(profile)).find(
         (x) => x.id === id && x.pid === c.pid && x.path === c.path,
       )
-      if (!current || io.snapshot(current, since)?.busy !== false || !io.empty(profile, id)) return
+      if (!current || io.snapshot(current)?.busy !== false || !io.empty(profile, id)) return
       const item = {
         session: id,
         binding: id,

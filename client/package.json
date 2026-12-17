@@ -1,9 +1,9 @@
 {
-  "name": "myrmivo",
+  "name": "myrmivo-cli",
   "version": "0.0.1",
   "type": "module",
   "bin": {
-    "myrmivo": "dist/cli.mjs"
+    "myrmivo-cli": "dist/cli.mjs"
   },
   "files": [
     "dist",

@@ -45,3 +45,15 @@ test('private mode and older profiles never include folder or title', () => {
     assert.equal(directoryEntry('codex', '/tmp/shop', title, true).name, 'codex-shop-session')
   }
 })
+import { desktopEntry } from '../src/connector/identity/name.ts'
+test('Full titles are owner metadata only and private names stay hidden', () => {
+  const title = 'Myrmivo Local — реализация MVP 6.3'
+  assert.deepEqual(desktopEntry('/tmp/myrmivo', title, true), {
+    name: 'codex-myrmivo-realizatsiya-mvp',
+    title,
+    project: 'myrmivo',
+    description: 'Codex Desktop · myrmivo',
+  })
+  assert.equal(desktopEntry('/tmp/myrmivo', 'API token xyz', true).title, undefined)
+  assert.equal(desktopEntry('/tmp/myrmivo', 'Some title', false).title, undefined)
+})

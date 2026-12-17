@@ -22,13 +22,13 @@ function setup() {
   writeFileSync(home + '/claude/skills/myrmivo/SKILL.md', 'myrmivo send')
   return { home, c, a, file: c + '/config.toml' }
 }
-test('profile setup preserves existing preferences and skips existing Claude processes', () => {
+test('profile setup preserves existing preferences and does not exclude existing Claude processes', () => {
   const { home, c, a, file } = setup()
   const old = '[model_providers.foo]\nname="test"'
   writeFileSync(file, old)
   writeFileSync(a + '/sessions/12.json', JSON.stringify({ pid: 12, procStart: 'then' }))
   installProfiles(home, c, a)
-  assert.deepEqual(profiles(home).excluded, ['12:then'])
+  assert.equal(profiles(home).excluded, undefined)
   assert.equal(readFileSync(file, 'utf8').match(/approval_mode/g).length, 4)
   assert.match(readFileSync(a + '/skills/myrmivo/SKILL.md', 'utf8'), /bin\/myrmivo/)
   appendFileSync(file, '\n[tui]\nsetting = true\n')

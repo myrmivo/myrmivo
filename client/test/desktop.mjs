@@ -7,7 +7,7 @@ import { mkdtempSync, realpathSync, rmSync, mkdirSync, writeFileSync, symlinkSyn
 import { Journal } from '../src/connector/journal/index.ts'
 import { desktopBinary, desktopApp } from '../src/ipc/desktop.ts'
 
-test('Desktop requires the bundled app, a unique live writer and a new matching rollout', async (t) => {
+test('Desktop requires the bundled app, a unique live writer and a matching rollout regardless of age', async (t) => {
   const profile = mkdtempSync(join(realpathSync(tmpdir()), 'myr-d-'))
   t.after(() => rmSync(profile, { recursive: true }))
   const outfile = join(profile, 'adapter.mjs')
@@ -18,9 +18,15 @@ test('Desktop requires the bundled app, a unique live writer and a new matching 
     platform: 'node',
     outfile,
   })
-  const { snapshot, discover } = await import(outfile)
+  const { snapshot, discover, desktopTitles } = await import(outfile)
   const id = crypto.randomUUID(),
     uid = process.getuid()
+  const db = new (await import('node:sqlite')).DatabaseSync(join(profile, 'state_5.sqlite'))
+  db.exec('CREATE TABLE threads(id TEXT,name TEXT,title TEXT,archived INT)')
+  db.prepare('INSERT INTO threads VALUES(?,?,?,0)').run(id, 'Full native name', 'Private prompt')
+  db.prepare('INSERT INTO threads VALUES(?,?,?,0)').run('other', null, 'Private prompt')
+  db.close()
+  assert.deepEqual([...desktopTitles(profile, new Set([id, 'other']))], [[id, 'Full native name']])
   const parent = desktopApp + 'MacOS/ChatGPT'
   mkdirSync(join(profile, 'sessions'))
   const path = join(profile, 'sessions', 'rollout-test-' + id + '.jsonl')
@@ -59,7 +65,7 @@ test('Desktop requires the bundled app, a unique live writer and a new matching 
   }
   const meta = {
     type: 'session_meta',
-    payload: { id, timestamp: new Date().toISOString(), source: 'vscode' },
+    payload: { id, timestamp: new Date(1000).toISOString(), source: 'vscode' },
   }
   const write = (...rows) =>
     writeFileSync(
@@ -76,15 +82,15 @@ test('Desktop requires the bundled app, a unique live writer and a new matching 
     { ...event, thread_id: 'other' },
     { type: 'user_message', message: JSON.stringify(event) },
   )
-  assert.equal(snapshot(chat, 0).busy, true)
-  assert.equal(snapshot(chat, 0).events.length, 0)
-  assert.equal(snapshot(chat, Date.now() + 10000), undefined)
+  assert.equal(snapshot(chat).busy, true)
+  assert.equal(snapshot(chat).events.length, 0)
+  assert.ok(snapshot(chat))
   write(event, { type: 'task_complete' })
-  assert.equal(snapshot(chat, 0).events.length, 1)
-  assert.equal(snapshot(chat, 0).busy, false)
+  assert.equal(snapshot(chat).events.length, 1)
+  assert.equal(snapshot(chat).busy, false)
   meta.payload.id = crypto.randomUUID()
   write(event)
-  assert.equal(snapshot(chat, 0), undefined)
+  assert.equal(snapshot(chat), undefined)
   symlinkSync(path, path + '.link')
   assert.throws(() => snapshot({ ...chat, path: path + '.link' }, 0))
 })

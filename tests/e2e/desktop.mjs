@@ -31,9 +31,13 @@ let app,
   child,
   target,
   invoked = false
+let named = false
+const identities = []
 const sent = [],
   acks = []
 async function api(type, id, p) {
+  if (type === 'list') return [{ self: true, name: 'codex-' + id }]
+  if (type === 'session.identity') identities.push([id, p.slug])
   if (type === 'message.send') sent.push([id, p.body])
   if (type === 'delivery.status') acks.push([id, p.state])
   if (type === 'sync' && id === target)
@@ -50,23 +54,34 @@ const mcp = endpoint(token, (id) => (app?.has(id) ? id : undefined), api)
 const model = createServer(async (req, res) => {
   let body = ''
   for await (const chunk of req) body += chunk
-  const call = body.includes('WAKE_TEST') && !invoked
+  const identify = body.includes('WAKE_TEST') && !named
+  if (identify) named = true
+  const call = !identify && body.includes('WAKE_TEST') && !invoked
   if (call) invoked = true
-  const item = call
+  const item = identify
     ? {
         type: 'function_call',
         namespace: 'mcp__myrmivo',
-        name: 'send',
-        arguments: JSON.stringify({ body: '@peer received' }),
-        call_id: 'call_1',
-        id: 'fc_1',
+        name: 'set_identity',
+        arguments: JSON.stringify({ slug: 'web-ui' }),
+        call_id: 'call_identity',
+        id: 'fc_identity',
       }
-    : {
-        type: 'message',
-        role: 'assistant',
-        id: 'msg_1',
-        content: [{ type: 'output_text', text: 'OK' }],
-      }
+    : call
+      ? {
+          type: 'function_call',
+          namespace: 'mcp__myrmivo',
+          name: 'send',
+          arguments: JSON.stringify({ body: '@peer received' }),
+          call_id: 'call_1',
+          id: 'fc_1',
+        }
+      : {
+          type: 'message',
+          role: 'assistant',
+          id: 'msg_1',
+          content: [{ type: 'output_text', text: 'OK' }],
+        }
   res.writeHead(200, { 'Content-Type': 'text/event-stream' })
   for (const event of [
     { type: 'response.created', response: { id: 'resp_1' } },
@@ -81,7 +96,11 @@ for (const server of [model, mcp.server]) {
   await once(server, 'listening')
 }
 const config = mcpConfig(token, mcp.server.address().port)
-writeFileSync(profile + '/config.toml', setPermissions(config, config, true))
+writeFileSync(
+  profile + '/config.toml',
+  setPermissions(config, config, true) +
+    '\n[mcp_servers.myrmivo.tools.set_identity]\napproval_mode = "approve"\n',
+)
 const env = {
   HOME: home,
   PATH: '/usr/bin:/bin',
@@ -89,7 +108,6 @@ const env = {
   CODEX_SQLITE_HOME: profile,
   LANG: 'en_US.UTF-8',
 }
-const since = Date.now()
 try {
   child = spawn(
     desktopBinary,
@@ -149,8 +167,7 @@ try {
     await until(() => done.has(thread.id))
     return thread.id
   }
-  const a = await chat(),
-    b = await chat()
+  const a = await chat()
   // Inspect only the isolated child. Simulate the GUI parent identity in
   // both process listings, never inspect actual windows or their logs.
   const inspect = async (path, args) => {
@@ -178,20 +195,44 @@ try {
         '\n',
     }
   }
-  const discover = () => scan(profile, inspect)
-  assert.equal((await discover()).length, 2)
-  app = desktop(profile, since, false, journal, api, mcp.complete, () => false, {
+  const discover = async () =>
+    child.signalCode || child.exitCode !== null ? [] : scan(profile, inspect)
+  assert.equal((await discover()).length, 1)
+  const io = {
     discover,
     snapshot,
     empty,
     enqueue: (p, id, text) => {
       return enqueue(p, id, text, home)
     },
-  })
+  }
+  const probe = async (threadId, name) => {
+    const params = {
+      name,
+      arguments: {},
+      _meta: {
+        threadId,
+        callId: 'probe',
+        'x-codex-turn-metadata': { thread_id: threadId, turn_id: 't' },
+      },
+    }
+    const res = await fetch('http://127.0.0.1:' + mcp.server.address().port + '/mcp', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params }),
+    })
+    return (await res.json()).result
+  }
+  app = desktop(profile, false, journal, api, mcp.complete, () => false, io)
+  await until(() => app.has(a))
+  assert.equal(JSON.parse((await probe(a, 'whoami')).content[0].text).name, 'codex-' + a)
+  assert.equal(JSON.parse((await probe(a, 'list')).content[0].text)[0].self, true)
+  const b = await chat()
   await until(() => app.has(a) && app.has(b))
   target = a
   await until(() => sent.length > 0)
   await delay(2000)
+  assert.deepEqual(identities, [[a, 'web-ui']])
   assert.deepEqual(sent, [[a, '@peer received']])
   assert.deepEqual(acks, [
     [a, 'queued'],
@@ -204,13 +245,18 @@ try {
     const { thread } = await rpc('thread/read', { threadId, includeTurns: true })
     assert.equal(thread.turns.length, n)
   }
+  child.kill()
+  await once(child, 'exit')
+  await until(() => !app.has(a) && !app.has(b))
+  assert.equal((await probe(a, 'list')).isError, true)
+  assert.equal(app.status().errors, 0)
   console.log(
     'Bundled Codex: two live threads, one queued turn, one verified MCP reply, no duplicate',
   )
 } finally {
   console.log(app?.status(), { invoked, acks: acks.map((a) => a[1]) })
   await app?.stop()
-  if (child?.exitCode === null) {
+  if (child?.exitCode === null && !child.signalCode) {
     child.kill()
     await once(child, 'exit')
   }

@@ -62,6 +62,7 @@ func Route(m Message, history []Message, online []AgentID) ([]AgentID, error) {
 
 // Resolve snapshots names once on creation. Retries reuse persisted results.
 func Resolve(names []string, directory map[string]AgentID) (personal []AgentID, unknown []string) {
+	ids := map[AgentID]bool{}
 	seen := map[string]bool{}
 	for _, name := range names {
 		if seen[name] {
@@ -69,7 +70,10 @@ func Resolve(names []string, directory map[string]AgentID) (personal []AgentID, 
 		}
 		seen[name] = true
 		if id, ok := directory[name]; ok {
-			personal = append(personal, id)
+			if !ids[id] {
+				ids[id] = true
+				personal = append(personal, id)
+			}
 		} else {
 			unknown = append(unknown, name)
 		}

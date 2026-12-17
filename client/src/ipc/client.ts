@@ -109,7 +109,7 @@ export function agent(command: string, value?: string, parent?: string) {
       JSON.stringify({
         pid: process.pid,
         command,
-        body: command === 'send' ? value : undefined,
+        body: command === 'send' || command === 'set_identity' ? value : undefined,
         message_id: command === 'status' ? value : undefined,
         reply_to_message_id: parent,
       }),

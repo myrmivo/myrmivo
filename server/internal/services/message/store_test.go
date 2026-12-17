@@ -35,7 +35,7 @@ func TestPostgres(t *testing.T) {
 	s, err := New(db)
 	must(err)
 	exec := func(q string) { t.Helper(); _, err := db.ExecContext(ctx, q); must(err) }
-	exec("INSERT INTO bindings VALUES(gen_random_uuid(),'api','one',now()+interval '1 hour'),(gen_random_uuid(),'db','two',NULL)")
+	exec("INSERT INTO bindings(id,name,description,online_until,family) VALUES(gen_random_uuid(),'api','one',now()+interval '1 hour','codex'),(gen_random_uuid(),'db','two',NULL,'claude')")
 	in := Send{ID: uuid.NewString(), Body: "hello", Names: []string{"db", "missing"}, Team: true}
 	var wg sync.WaitGroup
 	for range 5 {
@@ -309,6 +309,56 @@ func TestPostgres(t *testing.T) {
 			t.Fatal("offered delivery cancelled")
 		}
 	}
+	t.Run("agent identity is one-time, owner wins and aliases stay bound", func(t *testing.T) {
+		id := AgentID(uuid.NewString())
+		old, err := s.RegisterTitle(ctx, id, "codex-shop-session", "Codex", false, "Checkout UI", "shop")
+		must(err)
+		n, err := s.ClaimIdentity(ctx, id, "checkout-ui")
+		must(err)
+		if n != "codex-shop-checkout-ui" {
+			t.Fatal(n)
+		}
+		fixed, err := s.ClaimIdentity(ctx, id, "other")
+		must(err)
+		if fixed != n {
+			t.Fatal(fixed)
+		}
+		title := "My checkout"
+		must(s.EditAgent(ctx, n, "checkout", &title))
+		fixed, err = s.RegisterTitle(ctx, id, "codex-new", "Codex", false, "Renamed", "shop")
+		must(err)
+		if fixed != "checkout" {
+			t.Fatal(fixed)
+		}
+		fixed, err = s.ClaimIdentity(ctx, id, "override")
+		must(err)
+		if fixed != "checkout" {
+			t.Fatal(fixed)
+		}
+		if err = s.EditAgent(ctx, "checkout", "team", nil); err == nil {
+			t.Fatal("reserved address")
+		}
+		if err = s.EditAgent(ctx, "checkout", "db", nil); !errors.Is(err, ErrAddress) {
+			t.Fatal(err)
+		}
+		if _, err = s.Register(ctx, id, "claude-task", "", false); err == nil {
+			t.Fatal("wrong client")
+		}
+		m := Parse(uuid.NewString(), "", "@"+old+" @"+n+" @checkout test")
+		_, err = s.Save(ctx, "", m)
+		must(err)
+		var count int
+		must(db.QueryRow("SELECT count(*) FROM deliveries WHERE message_id=$1 AND binding_id=$2", m.ID, id).Scan(&count))
+		if count != 1 {
+			t.Fatal(count)
+		}
+		var saved string
+		must(db.QueryRow("SELECT owner_title FROM bindings WHERE id=$1", id).Scan(&saved))
+		if saved != title {
+			t.Fatal(saved)
+		}
+	})
+
 }
 
 func TestPairLimitPostgres(t *testing.T) {

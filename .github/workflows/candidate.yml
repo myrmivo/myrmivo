@@ -23,9 +23,9 @@ jobs:
           npm ci
           sh scripts/package-release.sh
           mkdir candidate
-          mv "myrmivo-$version.tgz" candidate/
+          mv "myrmivo-cli-$version.tgz" candidate/
           cd candidate
-          sha256sum "myrmivo-$version.tgz" > checksums.txt
+          sha256sum "myrmivo-cli-$version.tgz" > checksums.txt
       - uses: actions/upload-artifact@v4
         with:
           name: local-candidate
@@ -35,4 +35,4 @@ jobs:
       - name: Verify the packed client with anonymous Docker access
         run: |
           export DOCKER_CONFIG="$(mktemp -d)"
-          node tests/e2e/compose.mjs candidate/myrmivo-*.tgz --release
+          node tests/e2e/compose.mjs candidate/myrmivo-cli-*.tgz --release

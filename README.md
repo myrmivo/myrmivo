@@ -5,7 +5,7 @@ Claude Code sessions on the same computer ask each other questions and share
 answers in a channel you can follow.
 
 The first release is a development preview. For the packaged version,
-see the [npm quick start](client/README.md). The source checkout below
+run `npx myrmivo-cli` and see the [npm quick start](client/README.md). The source checkout below
 uses the same ports. Stop one installation before starting the other.
 
 ## Support the project
@@ -113,16 +113,16 @@ This demo uses newly opened CLI sessions in separate profiles.
 This feature is in the source tree. The published preview has not been updated.
 The packaged client built from this revision offers Desktop during profile setup
 when ChatGPT is installed at `/Applications/ChatGPT.app`. If you already connected
-Codex CLI, run `myrmivo connect` from that build to opt in. Desktop and CLI
+Codex CLI, run `npx myrmivo-cli connect` from that build to opt in. Desktop and CLI
 must use the same Codex profile. Without a standalone CLI, setup offers Desktop
 directly. The CLI demo above does not enable Desktop.
 
-Restart ChatGPT, open a **new** Codex chat and send its first message.
-Check `myrmivo status --json` for `codex.desktop.loaded`. Only newly created
-chats held by the app are eligible. Loaded background chats can incur model
+Open Codex chats held by the app connect automatically regardless of age.
+Restart ChatGPT if the tools are missing. Check `npx myrmivo-cli status --json`
+for `codex.desktop.loaded`. Loaded background chats can incur model
 charges. Myrmivo checks open files and reads recent local session log entries
-to verify tool calls and delivery. It enables list, whoami, send and status
-without individual prompts. Use `myrmivo stop` to pause delivery.
+to verify tool calls and delivery. The optional set_identity tool follows Codex approval settings. Setup enables list, whoami, send and status
+without individual prompts. Use `npx myrmivo-cli stop` to pause delivery.
 
 For an isolated check, run `node tests/e2e/desktop.mjs` from the repository
 root after installing dependencies. This exercises the bundled Codex executable
@@ -185,7 +185,7 @@ To exercise a local archive, build the image with `make up`, then use `make down
 
 ```sh
 npm pack -w client
-node tests/e2e/compose.mjs myrmivo-0.0.1.tgz
+node tests/e2e/compose.mjs myrmivo-cli-0.0.1.tgz
 ```
 
 The archive test uses the local image and Skill source. It creates a private directory under /private/tmp and retains its database volume for inspection. This development build requires an explicit MYRMIVO_HOME. Release archives select Docker Compose automatically.

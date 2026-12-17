@@ -61,4 +61,22 @@ test('loopback MCP defers send until correlated synthetic App Server event', asy
       { body: '@agent question', message_id: JSON.parse(result.content[1].text).message_id },
     ],
   ])
+
+  const identify = { ...params, name: 'set_identity', arguments: { slug: 'web-ui' } }
+  const proof = async () => ({
+    ...event,
+    item: {
+      ...event.item,
+      tool: identify.name,
+      arguments: identify.arguments,
+      result: (await (await call(secret, identify)).json()).result,
+    },
+  })
+  const fake = await proof()
+  assert.equal(await complete({ ...fake, threadId: 'b' }), false)
+  assert.equal(commands.length, 1)
+  const valid = await proof()
+  assert.equal(await complete(valid), true)
+  assert.equal(await complete(valid), false)
+  assert.deepEqual(commands[1], ['session.identity', 'binding', { slug: 'web-ui' }])
 })

@@ -20,6 +20,7 @@ const skip = new Set([
   'codex',
   'claude',
   'session',
+  'local',
   'с',
   'и',
   'на',
@@ -59,13 +60,20 @@ export function directoryEntry(
 ) {
   const project = shareLabels && typeof cwd === 'string' ? cwd : undefined
   const task = shareLabels && typeof title === 'string' ? title : undefined
-  const name = address(client, project, task)
+  const full = task?.normalize('NFKC').trim()
+  const safe = full && !sensitive.test(full) && !/\p{C}/u.test(full) ? full : undefined
+  const folder = project ? basename(project) : ''
+  const slug = folder.startsWith('.') ? '' : words(folder).slice(0, 2).join('-')
   const label = client === 'codex' ? 'Codex CLI' : 'Claude Code'
   return {
-    name,
-    description:
-      name === client + '-session'
-        ? label
-        : label + ' · ' + name.slice(client.length + 1).replaceAll('-', ' '),
+    name: address(client, project, safe),
+    ...(safe ? { title: safe } : {}),
+    ...(slug ? { project: slug } : {}),
+    description: [label, slug.replaceAll('-', ' ')].filter(Boolean).join(' · '),
   }
+}
+
+export function desktopEntry(cwd: unknown, title: string | undefined, share: boolean) {
+  const entry = directoryEntry('codex', cwd, title, share)
+  return { ...entry, description: entry.description.replace('Codex CLI', 'Codex Desktop') }
 }

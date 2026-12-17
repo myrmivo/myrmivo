@@ -13,10 +13,15 @@ import (
 	"github.com/ruko1202/goque"
 )
 
+var placeholder = regexp.MustCompile("-session(-[0-9]+)?$")
 var validName = regexp.MustCompile("^(codex|claude)-[a-z0-9][a-z0-9-]*$")
 
 func (s *Store) Register(ctx context.Context, id AgentID, name, description string, busy bool) (string, error) {
-	if id == "" || !validName.MatchString(name) || len(name) > 100 {
+	return s.RegisterTitle(ctx, id, name, description, busy, "", "")
+}
+func (s *Store) RegisterTitle(ctx context.Context, id AgentID, name, description string, busy bool, title, project string) (string, error) {
+	family := strings.SplitN(name, "-", 2)[0]
+	if (project != "" && (!addressPattern.MatchString(project) || len(project) > 41)) || id == "" || !validName.MatchString(name) || len(name) > 100 {
 		return "", errors.New("invalid registration")
 	}
 	tx, err := s.db.BeginTxx(ctx, nil)
@@ -29,13 +34,21 @@ func (s *Store) Register(ctx context.Context, id AgentID, name, description stri
 	}
 	// Resolve the durable binding before looking for a new name. The same
 	// native UUID from a different client family must never inherit it.
-	var assigned string
-	err = tx.QueryRowContext(ctx, "SELECT name FROM bindings WHERE id=$1", id).Scan(&assigned)
+	var assigned, original string
+	var custom bool
+	err = tx.QueryRowContext(ctx, "SELECT name,family,custom_name FROM bindings WHERE id=$1", id).Scan(&assigned, &original, &custom)
 	if err == nil {
-		if strings.SplitN(assigned, "-", 2)[0] != strings.SplitN(name, "-", 2)[0] {
+		if original != family {
 			return "", errors.New("client family mismatch")
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE bindings SET online_until=$2,busy=$3,background=false,description=$4 WHERE id=$1", id, s.now().Add(45*time.Second), busy, description); err != nil {
+		if !custom && title != "" && placeholder.MatchString(assigned) && !placeholder.MatchString(name) {
+			if err = rename(ctx, tx, id, assigned, name); err == nil {
+				assigned = name
+			} else if !errors.Is(err, ErrAddress) {
+				return "", err
+			}
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE bindings SET title=$5,project_slug=$6,online_until=$2,busy=$3,background=false,description=$4 WHERE id=$1", id, s.now().Add(45*time.Second), busy, description, title, project); err != nil {
 			return "", err
 		}
 		return assigned, tx.Commit()
@@ -49,8 +62,8 @@ func (s *Store) Register(ctx context.Context, id AgentID, name, description stri
 			suffix := fmt.Sprintf("-%d", i)
 			candidate = strings.TrimRight(name[:min(len(name), 100-len(suffix))], "-") + suffix
 		}
-		err = tx.QueryRowContext(ctx, `INSERT INTO bindings(id,name,description,online_until,busy)
- VALUES($1,$2,$3,$4,$5) ON CONFLICT(name) DO NOTHING RETURNING name`, id, candidate, description, s.now().Add(45*time.Second), busy).Scan(&assigned)
+		err = tx.QueryRowContext(ctx, `INSERT INTO bindings(id,name,description,online_until,busy,family,title,project_slug)
+ SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE NOT EXISTS(SELECT 1 FROM address_history WHERE name=$2) ON CONFLICT(name) DO NOTHING RETURNING name`, id, candidate, description, s.now().Add(45*time.Second), busy, family, title, project).Scan(&assigned)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}

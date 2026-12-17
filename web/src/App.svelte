@@ -23,6 +23,9 @@
     online: boolean
     busy: boolean
     background?: boolean
+    title?: string
+    automatic?: string
+    custom?: boolean
     description: string
   }
   let messages = $state<Msg[]>([]),
@@ -49,6 +52,42 @@
     })
     if (!response.ok) throw Error(String(response.status))
     return (await response.json()).payload
+  }
+  let editor: HTMLDialogElement
+  let selected = $state<Agent>()
+  let draftTitle = $state(''),
+    draftAddress = $state(''),
+    editError = $state(''),
+    saving = $state(false)
+  function edit(a: Agent) {
+    selected = a
+    draftTitle = a.title || ''
+    draftAddress = a.name
+    editError = ''
+    editor.showModal()
+  }
+  async function saveAgent(event: SubmitEvent) {
+    event.preventDefault()
+    if (!selected || saving) return
+    saving = true
+    editError = ''
+    try {
+      const title = draftTitle.trim()
+      await api('agent.edit', {
+        name: selected.name,
+        address: draftAddress.trim(),
+        title: !title || title === selected.automatic ? null : title,
+      })
+      editor.close()
+      await sync()
+    } catch (e) {
+      editError =
+        e instanceof Error && e.message === '409'
+          ? 'Address already in use or changed. Choose another address or reopen the editor.'
+          : 'Could not save. Check the address and connection.'
+    } finally {
+      saving = false
+    }
   }
   let generation = 0
   async function sync() {
@@ -188,6 +227,45 @@
   }
 </script>
 
+<dialog bind:this={editor} aria-labelledby="edit-heading">
+  <form class="editor" onsubmit={saveAgent}>
+    <h2 id="edit-heading">Edit agent</h2>
+    <label>
+      Chat name<input
+        bind:value={draftTitle}
+        maxlength="512"
+        placeholder={selected?.automatic || 'Use original name'}
+      />
+    </label>
+    <button type="button" onclick={() => (draftTitle = selected?.automatic || '')}>
+      Use original name
+    </button>
+    <label>
+      Address<input
+        bind:value={draftAddress}
+        required
+        maxlength="100"
+        pattern="@?[a-z0-9]+(-[a-z0-9]+)*"
+        autocomplete="off"
+        spellcheck="false"
+      />
+    </label>
+    <small>
+      Use lowercase letters, numbers and hyphens. Previous addresses still reach this agent.
+    </small>
+    <small>Changes apply only in Myrmivo. Your chat name is visible only to you.</small>
+    {#if editError}<em role="alert">{editError}</em>{/if}
+    <div>
+      <button type="button" disabled={saving} onclick={() => editor.close()}>Cancel</button><button
+        class="save-agent"
+        disabled={saving}
+      >
+        Save changes
+      </button>
+    </div>
+  </form>
+</dialog>
+
 <div class="workspace" class:open={root}>
   <header>
     <picture>
@@ -211,7 +289,15 @@
             : 'Online'}
       <div class="agent">
         <span class="avatar" aria-hidden="true">{initials(a.name)}</span>
-        <strong>@{a.name}</strong>
+        <button
+          class="edit-agent"
+          aria-label={'Edit @' + a.name}
+          title="Edit name and address"
+          onclick={() => edit(a)}
+        >
+          <strong>{a.title || '@' + a.name}</strong><span aria-hidden="true">✎</span>
+        </button>
+        {#if a.title}<small class="address">@{a.name}</small>{/if}
         <small data-state={state}>{state}</small>
         {#if a.description}<small>{a.description}</small>{/if}
         {#if a.online && a.background}<small>
