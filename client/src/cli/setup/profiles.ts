@@ -166,7 +166,11 @@ export async function connectProfiles(home: string, explicit = false) {
       return false
     }
   }
-  if (explicit && p?.codex && !p.claude && found('claude')) {
+  const hasClaude =
+    found('claude') ||
+    existsSync('/Applications/Claude.app/Contents/MacOS/Claude') ||
+    existsSync(join(homedir(), 'Applications/Claude.app/Contents/MacOS/Claude'))
+  if (explicit && p?.codex && !p.claude && hasClaude) {
     if (!process.stdin.isTTY) throw Error('Connect requires a terminal')
     const claude = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
     const terminal = createInterface({ input: process.stdin, output: process.stderr })
@@ -174,7 +178,7 @@ export async function connectProfiles(home: string, explicit = false) {
       console.error(
         'Install the Myrmivo Skill in ' +
           claude +
-          ' and connect all open and future Claude Code sessions to #general. Messages can start paid turns. Claude permissions still apply.',
+          ' and connect all open and future Claude Code sessions (CLI and Desktop) to #general. Messages can start paid turns. Claude permissions still apply.',
       )
       console.error(
         p.shareLabels
@@ -202,7 +206,7 @@ export async function connectProfiles(home: string, explicit = false) {
     const desktopOnly = !cli && bundled
     const codex =
       desktopOnly || cli ? process.env.CODEX_HOME || join(homedir(), '.codex') : undefined
-    const claude = found('claude')
+    const claude = hasClaude
       ? process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
       : undefined
     if (!codex && !claude) return
@@ -225,7 +229,7 @@ export async function connectProfiles(home: string, explicit = false) {
         )
       if (claude)
         console.error(
-          'Claude Code: ' +
+          'Claude Code (CLI and Desktop): ' +
             claude +
             ' — install Skill and connect open and future sessions. Claude permissions still apply.',
         )
@@ -284,7 +288,9 @@ export async function connectProfiles(home: string, explicit = false) {
   if ((p?.codex && !p.desktopOnly) || p?.claude)
     console.error(
       'Open sessions connect automatically. Start new chats with ' +
-        [p.codex && !p.desktopOnly && 'codex', p.claude && 'claude'].filter(Boolean).join(' or ') +
+        [p.codex && !p.desktopOnly && 'codex', p.claude && 'Claude Code in Terminal or Desktop']
+          .filter(Boolean)
+          .join(' or ') +
         '. Send a first message to register.',
     )
 }

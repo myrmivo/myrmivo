@@ -1,0 +1,47 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { claudeVerifier } from '../src/connector/identity/peer.ts'
+
+test('Claude trust follows the signed process, not its path or PID alone', async () => {
+  let key = 'old-cli'
+  let attempts = 0
+  const verify = claudeVerifier(
+    () => ({ key, desktop: key === 'desktop' }),
+    async () => {
+      attempts++
+      if (key === 'unsigned') throw Error('untrusted')
+    },
+  )
+  assert.equal((await verify(30)).desktop, false)
+  await verify(30)
+  assert.equal(attempts, 1)
+  key = 'desktop'
+  assert.equal((await verify(30)).desktop, true)
+  assert.equal(attempts, 2)
+  key = 'unsigned'
+  await assert.rejects(verify(30), /untrusted/)
+  await assert.rejects(verify(30), /untrusted/)
+  assert.equal(attempts, 4)
+  for (const pid of [0, -1, 1, NaN, 1.5, '30']) await assert.rejects(verify(pid), /Invalid PID/)
+})
+
+test('a process change during signature verification never populates the cache', async () => {
+  let key = 'original'
+  const verify = claudeVerifier(
+    () => ({ key, desktop: false }),
+    async () => {
+      if (key === 'replacement') throw Error('untrusted')
+      key = 'replacement'
+    },
+  )
+  await assert.rejects(verify(32), /process changed/)
+  await assert.rejects(verify(32), /untrusted/)
+})
+
+test(
+  'macOS rejects the actual Node process as Claude',
+  { skip: process.platform !== 'darwin' },
+  async () => {
+    await assert.rejects(claudeVerifier()(process.pid))
+  },
+)

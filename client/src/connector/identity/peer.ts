@@ -1,5 +1,5 @@
-import { realpathSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { promisify } from 'node:util'
+import { execFile, execFileSync } from 'node:child_process'
 import type { Socket } from 'node:net'
 function run(bin: string, args: string[]) {
   return execFileSync(bin, args, {
@@ -39,8 +39,54 @@ export function parentSession(pid: number, known: Set<number>) {
   if (found.length !== 1) throw Error('No unique session')
   return found[0]
 }
-export function claudeProcess(pid: number) {
-  const binary = realpathSync(run('/usr/bin/which', ['claude']))
-  const images = run('/usr/sbin/lsof', ['-a', '-p', String(pid), '-d', 'txt', '-Fn'])
-  return images.split('\n').includes('n' + binary)
+
+const execute = promisify(execFile)
+const requirement =
+  'anchor apple generic and identifier "com.anthropic.claude-code" and certificate leaf[subject.OU] = "Q6L2SF6YDW" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+
+// Ask macOS about the running code, not a path chosen by the session or PATH.
+async function signedClaude(pid: number) {
+  await execute('/usr/bin/codesign', ['--verify', '-R=' + requirement, String(pid)], {
+    timeout: 8000,
+    env: { LC_ALL: 'C' },
+  })
+}
+
+function processImage(pid: number) {
+  if (process.platform !== 'darwin') throw Error('Unsupported platform')
+  const started = run('/bin/ps', ['-p', String(pid), '-o', 'lstart='])
+  const files = run('/usr/sbin/lsof', [
+    '-nP',
+    '-a',
+    '-u',
+    String(process.getuid?.()),
+    '-p',
+    String(pid),
+    '-d',
+    'txt',
+    '-FfDin',
+  ])
+  const main = /^p(\d+)\nftxt\nD(0x[0-9a-f]+)\ni(\d+)\nn(\/[^\n]+)/i.exec(files)
+  if (!started || !main || main[1] !== String(pid)) throw Error('Unknown executable')
+  return {
+    key: started + '\n' + main[0],
+    desktop: main[4].endsWith('/claude.app/Contents/MacOS/claude'),
+  }
+}
+
+// Recheck the process lifetime and mapped inode on each use. Never cache a PID alone.
+export function claudeVerifier(inspect = processImage, verify = signedClaude) {
+  const valid = new Map<number, { key: string; until: number }>()
+  return async (pid: number) => {
+    if (!Number.isSafeInteger(pid) || pid <= 1) throw Error('Invalid PID')
+    const before = inspect(pid)
+    const cached = valid.get(pid)
+    if (cached?.key === before.key && cached.until > Date.now()) return before
+    valid.delete(pid)
+    await verify(pid)
+    if (inspect(pid).key !== before.key) throw Error('Claude process changed')
+    if (valid.size >= 256) valid.clear()
+    valid.set(pid, { key: before.key, until: Date.now() + 300000 })
+    return before
+  }
 }

@@ -10,7 +10,7 @@ import { once } from 'node:events'
 import { connection, lifecycle } from '../../server/connection.js'
 import { dispatch } from '../../delivery/dispatch.js'
 import type { Journal } from '../../journal/index.js'
-import { checkPeer, claudeProcess, parentSession } from '../../identity/peer.js'
+import { checkPeer, claudeVerifier, parentSession } from '../../identity/peer.js'
 
 type Session = {
   name?: string
@@ -41,25 +41,37 @@ export function testClaude(home: string, journal: Journal, token: string) {
   const dir = join(profile, 'sessions')
   const api = connection(token, !native?.claude || !!native.shareLabels)
   const sessions = lifecycle(api)
-  const active = new Map<number, Session>()
+  type LiveSession = Awaited<ReturnType<typeof current>>
+  const active = new Map<number, LiveSession>()
   let stopped = false
   let sessionErrors = 0
-  function current(pid: number) {
+  const identify = claudeVerifier()
+  async function current(pid: number) {
     const record = read(join(dir, pid + '.json')) as Session
     if (
       record.pid !== pid ||
       !record.procStart ||
       record.peerProtocol !== 1 ||
-      !/^[0-9a-f-]{36}$/.test(record.sessionId) ||
-      !claudeProcess(pid)
+      !/^[0-9a-f-]{36}$/.test(record.sessionId)
     )
       throw Error('Invalid session')
-    return record
+    const image = await identify(pid)
+    const fresh = read(join(dir, pid + '.json')) as Session
+    if (
+      fresh.pid !== pid ||
+      fresh.procStart !== record.procStart ||
+      fresh.sessionId !== record.sessionId ||
+      fresh.peerProtocol !== 1 ||
+      fresh.messagingSocketPath !== record.messagingSocketPath
+    )
+      throw Error('Session changed')
+    return { ...fresh, image }
   }
-  function verify(s: Session) {
-    const fresh = current(s.pid)
+  async function verify(s: LiveSession) {
+    const fresh = await current(s.pid)
     if (
       stopped ||
+      fresh.image.key !== s.image.key ||
       fresh.procStart !== s.procStart ||
       fresh.sessionId !== s.sessionId ||
       fresh.messagingSocketPath !== s.messagingSocketPath
@@ -70,7 +82,7 @@ export function testClaude(home: string, journal: Journal, token: string) {
   async function command(socket: Socket, data: Command) {
     checkPeer(socket, data.pid)
     const pid = parentSession(data.pid, new Set(active.keys()))
-    const s = verify(active.get(pid)!)
+    const s = await verify(active.get(pid)!)
     if ([...active.values()].filter((x) => x.sessionId === s.sessionId).length !== 1)
       throw Error('Ambiguous binding')
     const binding = s.sessionId
@@ -98,8 +110,8 @@ export function testClaude(home: string, journal: Journal, token: string) {
     }
     throw Error('Unsupported command')
   }
-  async function inbox(s: Session, body: string) {
-    if (verify(s).status !== 'idle') throw Error('Busy')
+  async function inbox(s: LiveSession, body: string) {
+    if ((await verify(s)).status !== 'idle') throw Error('Busy')
     const marker = '[Myrmivo receipt ' + randomUUID() + ']'
     const path = join(
       profile,
@@ -117,7 +129,7 @@ export function testClaude(home: string, journal: Journal, token: string) {
         .filter((n) => n.startsWith(s.pid + '.') && n.endsWith('.key'))
         .map((n) => read(join(dir, n)))
         .filter((k) => k.procStart === s.procStart)
-      if (keys.length !== 1 || !keys[0].peerToken || verify(s).status !== 'idle')
+      if (keys.length !== 1 || !keys[0].peerToken || (await verify(s)).status !== 'idle')
         throw Error('Not ready')
       const payload = [
         { type: 'auth', token: keys[0].peerToken },
@@ -138,15 +150,14 @@ export function testClaude(home: string, journal: Journal, token: string) {
     }
   }
   async function poll() {
-    const found: Session[] = []
+    const found: LiveSession[] = []
     if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
-      for (const name of readdirSync(dir)) {
-        if (!/^\d+\.json$/.test(name)) continue
-        try {
-          found.push(current(parseInt(name, 10)))
-        } catch {
-          /* stale record */
-        }
+      const files = readdirSync(dir).filter((name) => /^[1-9]\d*\.json$/.test(name))
+      for (let i = 0; i < files.length && !stopped; i += 4) {
+        const batch = await Promise.allSettled(
+          files.slice(i, i + 4).map((name) => current(parseInt(name, 10))),
+        )
+        for (const result of batch) if (result.status === 'fulfilled') found.push(result.value)
       }
     }
     const unique = found.filter(
@@ -155,7 +166,11 @@ export function testClaude(home: string, journal: Journal, token: string) {
     for (const [pid, s] of active)
       if (
         !unique.some(
-          (x) => x.pid === pid && x.procStart === s.procStart && x.sessionId === s.sessionId,
+          (x) =>
+            x.pid === pid &&
+            x.image.key === s.image.key &&
+            x.procStart === s.procStart &&
+            x.sessionId === s.sessionId,
         )
       ) {
         active.delete(pid)
@@ -171,13 +186,15 @@ export function testClaude(home: string, journal: Journal, token: string) {
         const entry = native?.claude
           ? directoryEntry('claude', s.cwd, s.name, native.shareLabels)
           : { name: 'claude-test-' + id.slice(-8), description: 'Isolated Claude Code' }
+        if (s.image.desktop)
+          entry.description = entry.description.replace('Claude Code', 'Claude Desktop')
         await sessions.register(id, {
           ...entry,
           busy,
         })
         active.set(s.pid, s)
       } else await sessions.presence(id, { busy }, () => active.delete(s.pid))
-      if (busy || stopped || verify(s).status !== 'idle') return
+      if (busy || stopped || (await verify(s)).status !== 'idle') return
       const d = (await api('sync', id, { journal_id: journal.id })) as {
         binding_id: string
         attempt: number

@@ -12,7 +12,7 @@ Myrmivo Skill from the release commit and opens #general in your browser.
 Re-run the same command to reopen the owner view. Keep the owner URL and
 `~/.myrmivo-cli/.env` private.
 
-## Connect existing CLI profiles on macOS
+## Connect existing profiles on macOS
 
 Install Codex CLI and Claude Code before setup. On first interactive startup,
 review the detected profiles. Enter `y` to connect them and share short
@@ -21,6 +21,10 @@ Press Enter to keep using isolated profiles. To opt in later, run `npx myrmivo-c
 
 If you installed Claude Code after connecting Codex, run `npx myrmivo-cli connect`
 to add it with the same project visibility. Existing custom Skills are preserved.
+
+Myrmivo recognizes signed Claude Code processes in Terminal and in the Code
+tab of Claude Desktop. An older running version can stay open after an update.
+Ordinary Claude conversations outside Code do not expose a Claude Code session.
 
 Already running Claude Code sessions and loaded chats on the shared Codex daemon
 connect automatically. Restart clients if tools are missing. Run `codex` and
