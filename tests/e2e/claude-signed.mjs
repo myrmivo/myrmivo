@@ -97,12 +97,15 @@ try {
     )
   }
   const ids = [randomUUID(), randomUUID()]
-  for (const [i, bin] of binaries.entries()) {
+  const temporary = join(home, 'updating-cli')
+  copyFileSync(binaries[1], temporary)
+  for (const [i, bin] of [binaries[0], temporary].entries()) {
     const hook = join(home, 'probe-' + i)
     writeFileSync(
       hook,
       [
         'set -e',
+        'touch ' + home + '/' + i + '-started',
         'for i in $(seq 1 200); do [ -f ' + home + '/ready ] && break; sleep 0.1; done',
         'test -f ' + home + '/ready',
         ...['whoami', 'list'].map(
@@ -152,6 +155,12 @@ try {
   assert.equal(live.get(ids[0]), 'Claude Desktop')
   assert.equal(live.get(ids[1]), 'Claude Code')
   assert.equal(adapter.status().loaded, 2)
+  // Force the next signature refresh after removing only our isolated copy.
+  const { unlinkSync } = await import('node:fs')
+  await waitFor(() => existsSync(join(home, '1-started')))
+  unlinkSync(temporary)
+  const clock = Date.now
+  Date.now = () => clock() + 301000
   writeFileSync(join(home, 'ready'), '')
   for (const [i, id] of ids.entries()) {
     await waitFor(() => existsSync(join(home, i + '-done')))

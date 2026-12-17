@@ -46,11 +46,24 @@ const requirement =
   'anchor apple generic and identifier "com.anthropic.claude-code" and certificate leaf[subject.OU] = "Q6L2SF6YDW" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
 
 // Ask macOS about the running code, not a path chosen by the session or PATH.
+export class MissingImage extends Error {
+  constructor() {
+    super('Claude executable unavailable. Restart this Claude session.')
+  }
+}
+
 async function signedClaude(pid: number) {
-  await execute('/usr/bin/codesign', ['--verify', '-R=' + requirement, String(pid)], {
-    timeout: 8000,
-    env: { LC_ALL: 'C' },
-  })
+  try {
+    await execute('/usr/bin/codesign', ['--verify', '-R=' + requirement, String(pid)], {
+      timeout: 8000,
+      env: { LC_ALL: 'C' },
+    })
+  } catch (error) {
+    const failure = error as { code?: number; stderr?: string }
+    if (failure.code === 1 && failure.stderr?.trim() === pid + ': No such file or directory')
+      throw new MissingImage()
+    throw error
+  }
 }
 
 function processImage(pid: number) {
@@ -68,16 +81,48 @@ export function parseImage(pid: number, output: string) {
 // Recheck the process lifetime and kernel code directory hash on every use.
 export function claudeVerifier(inspect = processImage, verify = signedClaude) {
   const valid = new Map<number, { key: string; until: number }>()
-  return async (pid: number) => {
+  async function check(pid: number) {
     if (!Number.isSafeInteger(pid) || pid <= 1) throw Error('Invalid PID')
     const before = inspect(pid)
     const cached = valid.get(pid)
     if (cached?.key === before.key && cached.until > Date.now()) return before
-    valid.delete(pid)
-    await verify(pid)
-    if (inspect(pid).key !== before.key) throw Error('Claude process changed')
-    if (valid.size >= 256) valid.clear()
+    if (cached?.key !== before.key) valid.delete(pid)
+    try {
+      await verify(pid)
+    } catch (error) {
+      // Only a missing executable may extend an existing verification. The
+      // kernel still checks CS_VALID, owner, start time and CDHash every time.
+      if (
+        !(error instanceof MissingImage) ||
+        cached?.key !== before.key ||
+        valid.get(pid) !== cached
+      ) {
+        valid.delete(pid)
+        throw error
+      }
+    }
+    if (inspect(pid).key !== before.key) {
+      valid.delete(pid)
+      throw Error('Claude process changed')
+    }
+    if (valid.size >= 256 && !valid.has(pid)) valid.delete(valid.keys().next().value!)
     valid.set(pid, { key: before.key, until: Date.now() + 300000 })
     return before
+  }
+  const pending = new Map<number, Promise<unknown>>()
+  return async (pid: number) => {
+    const previous = pending.get(pid)
+    const result = previous
+      ? previous.then(
+          () => check(pid),
+          () => check(pid),
+        )
+      : check(pid)
+    pending.set(pid, result)
+    try {
+      return await result
+    } finally {
+      if (pending.get(pid) === result) pending.delete(pid)
+    }
   }
 }

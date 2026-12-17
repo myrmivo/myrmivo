@@ -60,3 +60,33 @@ test('kernel image records are exact, scoped to one process and contain no paths
   for (const text of [key, key + ' 2', key + ' 0\n' + key + ' 1', key.replace('32 ', '31 ') + ' 0'])
     assert.throws(() => parseImage(32, text))
 })
+
+test('unlinked code survives expiry only for the already verified live image', async (t) => {
+  const { MissingImage } = await import('../src/connector/identity/peer.ts')
+  t.mock.timers.enable({ apis: ['Date'], now: 100 })
+  let key = 'initial',
+    failure,
+    checks = 0
+  const verify = claudeVerifier(
+    () => ({ key, desktop: false }),
+    async () => {
+      checks++
+      if (failure) throw failure
+    },
+  )
+  await verify(33)
+  failure = new MissingImage()
+  t.mock.timers.tick(301000)
+  await verify(33)
+  assert.equal(checks, 2)
+  await assert.rejects(verify(34), MissingImage)
+  key = 'new process'
+  await assert.rejects(verify(33), MissingImage)
+  failure = null
+  await verify(33)
+  t.mock.timers.tick(301000)
+  failure = Error('bad signature')
+  await assert.rejects(verify(33), /bad signature/)
+  failure = new MissingImage()
+  await assert.rejects(verify(33), MissingImage)
+})
