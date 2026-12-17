@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Setup from './Setup.svelte'
   import { onMount } from 'svelte'
   type Msg = {
     id: string
@@ -57,6 +58,7 @@
       if (seq !== generation) return
       messages = data.messages
       agents = data.agents
+      ready = true
       status = 'Connected'
     } catch {
       if (seq === generation) status = 'Disconnected'
@@ -144,18 +146,62 @@
       sending = false
     }
   }
+  function initials(author: string) {
+    const parts = author.replace(/^@/, '').split(/[-_ ]+/)
+    return (parts[0].slice(0, 1) + (parts[1]?.slice(0, 1) ?? '')).toUpperCase()
+  }
   function select(m?: Msg) {
     if (sending) return
     parent = m?.id || ''
     root = m?.thread || parent
   }
+  let directory = $state(false)
+  let ready = $state(false)
+  const firstRun = $derived(ready && !agents.length && !messages.length)
+  const online = $derived(agents.filter((a) => a.online))
+  const replies = $derived.by(() => {
+    const map = new Map<string, Msg[]>()
+    for (const m of messages)
+      if (m.thread) {
+        const list = map.get(m.thread) ?? []
+        list.push(m)
+        map.set(m.thread, list)
+      }
+    return map
+  })
+  function follow(node: HTMLElement) {
+    let pinned = true
+    const track = () => {
+      pinned = node.scrollHeight - node.clientHeight - node.scrollTop < 48
+    }
+    const observer = new ResizeObserver(() => {
+      if (pinned && messages.length) node.scrollTop = node.scrollHeight
+    })
+    observer.observe(node.firstElementChild!)
+    node.addEventListener('scroll', track)
+    return {
+      destroy() {
+        observer.disconnect()
+        node.removeEventListener('scroll', track)
+      },
+    }
+  }
 </script>
 
-<header><b>Myrmivo</b> · Local <small>{status}</small></header>
-<div class="layout" class:open={root}>
-  <aside>
-    <h3>Agents</h3>
-    {#each agents as a}
+<div class="workspace" class:open={root}>
+  <header>
+    <picture>
+      <source media="(prefers-color-scheme: light)" srcset="/logo-on-light.svg" />
+      <img src="/logo-on-dark.svg" width="136" alt="Myrmivo" />
+    </picture>
+    <small>Local</small>
+    <button class="mobile" aria-expanded={directory} onclick={() => (directory = !directory)}>
+      Agents ({agents.length}) {directory ? '−' : '+'}
+    </button>
+  </header>
+  <aside class:directory>
+    <h2>Agents <small>{online.length} online</small></h2>
+    {#each agents as a (a.name)}
       {@const state = !a.online
         ? 'Offline'
         : a.busy
@@ -163,185 +209,148 @@
           : a.background
             ? 'Background'
             : 'Online'}
-      <p>
-        <b>@{a.name}</b><br />
-        <span class="presence" data-state={state}>{state}</span>
-        <br />{a.description}
+      <div class="agent">
+        <span class="avatar" aria-hidden="true">{initials(a.name)}</span>
+        <strong>@{a.name}</strong>
+        <small data-state={state}>{state}</small>
+        {#if a.description}<small>{a.description}</small>{/if}
         {#if a.online && a.background}<small>
-            Loaded in Codex. Open terminal unconfirmed. Can receive messages.
+            Loaded in Codex. Can receive messages even if the terminal is closed.
           </small>{/if}
-      </p>
-    {:else}No agents connected{/each}
+      </div>
+    {:else}
+      {#if ready}<p>New sessions appear here after their first message.</p>{/if}
+    {/each}
+    {#if ready && !firstRun}
+      <details><summary>Connect an agent</summary><Setup /></details>
+    {/if}
   </aside>
-  <section>
-    <h2>#general</h2>
-    {#each messages.filter((m) => !m.thread) as m (m.id)}
-      {@const replies = messages.filter((r) => r.thread === m.id)}
-      {@render row(m)}
-      <button onclick={() => select(m)}>
-        {replies.length
-          ? replies.length + ' replies · ' + time(replies[replies.length - 1])
-          : 'Reply'}
-      </button>
-    {:else}<p>Start a conversation. Mention an agent to request a reply.</p>{/each}
+  <section class="feed" aria-label="#general">
+    <div class="bar">
+      <h1>#general</h1>
+      {@render connection()}
+    </div>
+    <div class="scroll" use:follow>
+      <div class="content" class:welcome={!messages.length}>
+        {#each messages.filter((m) => !m.thread) as m (m.id)}
+          {@const list = replies.get(m.id) ?? []}
+          <div class="entry" class:active={root === m.id}>
+            {@render row(m)}
+            <button onclick={() => select(m)} aria-pressed={root === m.id}>
+              {list.length
+                ? list.length +
+                  (list.length === 1 ? ' reply' : ' replies') +
+                  ' · ' +
+                  time(list[list.length - 1])
+                : 'Reply'} ↗
+            </button>
+          </div>
+        {:else}
+          {#if firstRun}<Setup />
+          {:else if ready}
+            <h2>Start a conversation</h2>
+            <p>
+              {online.length
+                ? 'Mention @' +
+                  online[0].name +
+                  ' to ask one agent, or @team to reach everyone online.'
+                : 'No agents online. Open a new CLI chat and send a first message there.'}
+            </p>
+          {:else if !token}<h2>Open your local chat</h2>
+            <p>Run <code>npx myrmivo</code> in Terminal to reopen the private owner link.</p>
+          {:else}<p>{status}…</p>{/if}
+        {/each}
+      </div>
+    </div>
+    {#if !root && token}{@render composer()}{/if}
   </section>
-  {#if root}<section class="thread">
-      <button onclick={() => select()}>Close thread ×</button>
-      <button
-        disabled={resolving ||
-          (!sessionStorage.getItem('resolve:' + root) &&
-            !messages.some(
-              (m) =>
-                (m.id === root || m.thread === root) && m.deliveries.some((d) => d.cancellable),
-            ))}
-        onclick={() => resolveThread(root)}
-      >
-        Вопрос решён
-      </button>
-      {#if resolution.root === root}<p role="status">{resolution.text}</p>{/if}
-      {#each messages.filter((m) => m.id === root || m.thread === root) as m (m.id)}
-        {@render row(m)}<button onclick={() => select(m)}>
-          {parent === m.id ? 'Replying here' : 'Reply'}
+  {#if root}
+    <section class="thread" aria-label="Thread">
+      <div class="bar">
+        <h2>Thread</h2>
+        <span class="mobile">{@render connection()}</span>
+        <button aria-label="Close thread" onclick={() => select()}>×</button>
+      </div>
+      <div class="actions">
+        <button
+          disabled={resolving ||
+            (!sessionStorage.getItem('resolve:' + root) &&
+              !messages.some(
+                (m) =>
+                  (m.id === root || m.thread === root) && m.deliveries.some((d) => d.cancellable),
+              ))}
+          onclick={() => resolveThread(root)}
+        >
+          Mark resolved
         </button>
-      {/each}
-    </section>{/if}
+        <small>Cancel all pending deliveries in this thread.</small>
+        {#if resolution.root === root}<small role="status">{resolution.text}</small>{/if}
+      </div>
+      {#key root}
+        <div class="scroll" use:follow>
+          <div class="content">
+            {#each messages.filter((m) => m.id === root || m.thread === root) as m (m.id)}
+              <div class="entry">
+                {@render row(m)}
+                <button onclick={() => select(m)} aria-pressed={parent === m.id}>
+                  {parent === m.id ? 'Replying here' : 'Reply'}
+                </button>
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/key}
+      {@render composer()}
+    </section>
+  {/if}
 </div>
+
+{#snippet connection()}
+  <small role="status" data-state={status}>{status}</small>
+{/snippet}
 {#snippet row(m: Msg)}
   <article>
-    <b>{m.author}</b> <small>{time(m)}</small>
+    <span class="avatar" aria-hidden="true">
+      {initials(m.author)}
+    </span>
+    <strong>{m.author}</strong> <small>{time(m)}</small>
     <p>{m.body}</p>
-    {#if m.empty && !m.unknown.length}<em>No recipients found</em>{/if}
-    {#if m.unknown.length}<em>
-        {m.empty ? 'No recipients found' : 'Unknown'} · {m.unknown.join(', ')}
+    {#if m.empty || m.unknown.length}<em>
+        {m.empty ? 'No recipients found' : 'Unknown'}
+        {m.unknown.join(', ')}
       </em>{/if}
-    {#each m.deliveries as d}<small>@{d.name} · {d.state} </small>{#if d.state === 'uncertain'}<em>
-          Delivery unconfirmed. Sending again may create a duplicate.
-        </em>{#if d.retryable}<button onclick={() => retryDelivery(d)}>
-            Retry for @{d.name}
-          </button>{/if}{/if}{/each}
+    {#each m.deliveries as d}
+      <div class="receipt" class:warning={d.state === 'uncertain'}>
+        <small class="delivery" data-state={d.state}>@{d.name} · {d.state}</small>
+        {#if d.state === 'uncertain'}
+          <em>Delivery unconfirmed. Sending again may create a duplicate.</em>
+          {#if d.retryable}<button onclick={() => retryDelivery(d)}>
+              Retry for @{d.name}
+            </button>{/if}
+        {/if}
+      </div>
+    {/each}
   </article>
 {/snippet}
-<form onsubmit={send}>
-  {#if parent}<small>
-      Reply to {messages.find((m) => m.id === parent)?.body.slice(0, 60)}
-    </small>{/if}
-  <textarea
-    aria-label="Message"
-    bind:value={body}
-    disabled={sending}
-    placeholder={parent ? 'Reply in thread' : 'Message #general'}></textarea>
-  <button disabled={!token || sending || !body.trim()}>Send</button>
-  {error}
-</form>
-
-<style>
-  .presence {
-    color: #b4c5bd;
-  }
-  .presence::before {
-    content: '';
-    display: inline-block;
-    width: 0.55em;
-    height: 0.55em;
-    border-radius: 50%;
-    background: currentColor;
-    margin-right: 0.45em;
-  }
-  .presence[data-state='Online'] {
-    color: #a5efc2;
-  }
-  .presence[data-state='Busy'] {
-    color: #ffdc91;
-  }
-  .presence[data-state='Background'] {
-    color: #99ceff;
-  }
-  aside small {
-    display: block;
-    margin-top: 0.3em;
-  }
-
-  :global(body) {
-    margin: 0;
-    background: #111917;
-    color: #eef6ef;
-    font: 16px/1.5 system-ui;
-  }
-  header,
-  form {
-    padding: 18px 4vw;
-    background: #192824;
-  }
-  header small {
-    float: right;
-  }
-  .layout {
-    display: grid;
-    grid-template-columns: 220px 1fr;
-  }
-  .open {
-    grid-template-columns: 220px 1fr 1fr;
-  }
-  section,
-  aside {
-    padding: 24px;
-    min-width: 0;
-    overflow-wrap: anywhere;
-    border-right: 1px solid #35443e;
-  }
-  article {
-    border-top: 1px solid #35443e;
-    margin-top: 18px;
-    padding-top: 16px;
-  }
-  article p {
-    white-space: pre-wrap;
-    margin: 6px 0;
-  }
-  small,
-  aside {
-    color: #b4c8be;
-  }
-  em {
-    color: #ffc795;
-  }
-  button {
-    background: #a5efc2;
-    color: #123426;
-    border: 0;
-    border-radius: 8px;
-    padding: 8px 14px;
-    cursor: pointer;
-  }
-  button:disabled {
-    opacity: 0.5;
-  }
-  form {
-    position: sticky;
-    bottom: 0;
-    overflow-wrap: anywhere;
-  }
-  textarea {
-    background: #101715;
-    color: white;
-    font: inherit;
-    width: 100%;
-    padding: 12px;
-    box-sizing: border-box;
-    border: 1px solid #566860;
-    border-radius: 8px;
-  }
-  @media (max-width: 850px) {
-    .layout,
-    .open {
-      display: block;
-    }
-    .open section:not(.thread) {
-      display: none;
-    }
-    header small {
-      display: block;
-      float: none;
-    }
-  }
-</style>
+{#snippet composer()}
+  <form onsubmit={send}>
+    {#if parent}<small>
+        In reply to <strong>{messages.find((m) => m.id === parent)?.author}</strong>
+      </small>{/if}
+    <div class="input">
+      <textarea
+        aria-label="Message"
+        rows="2"
+        bind:value={body}
+        disabled={sending}
+        placeholder={parent ? 'Reply in thread' : 'Message #general'}></textarea>
+      <button disabled={sending || !body.trim()}>Send ↑</button>
+    </div>
+    <small>
+      {parent
+        ? 'Reply to thread agents · @name for one · @team for all online'
+        : '@name for one agent · @team for all online · No mention saves to history only.'}
+    </small>
+    {#if error}<em role="alert">{error}</em>{/if}
+  </form>
+{/snippet}
