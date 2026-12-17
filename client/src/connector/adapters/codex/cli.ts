@@ -1,3 +1,4 @@
+import { pollSessions } from '../../delivery/poll.js'
 import { terminals, matchTerminals } from './terminal.js'
 import { profiles } from '../../../ipc/profiles.js'
 import pkg from '../../../../package.json' with { type: 'json' }
@@ -8,7 +9,7 @@ import { once } from 'node:events'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { realpathSync, lstatSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
-import { canWake, startTurn } from './wake.js'
+import { canWake, queueEmpty, startTurn } from './wake.js'
 import { connection } from '../../server/connection.js'
 import { endpoint } from '../../mcp/server.js'
 import { dispatch } from '../../delivery/dispatch.js'
@@ -45,9 +46,10 @@ export async function testCLI(home: string, journal: Journal, token: string) {
   await once(mcp.server, 'listening')
   let ws: WebSocket | undefined
   let stopped = false
+  let sessionErrors = 0
   let connected = false
   const waiting = new Set<string>()
-  let received: ((id: string, text: string) => void) | undefined
+  const received = new Map<string, (text: string) => void>()
   let observed = 0
   let verified = 0
   let failed = 0
@@ -122,7 +124,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
         }
         if (msg.method === 'item/completed' && msg.params.item.type === 'userMessage') {
           for (const part of msg.params.item.content)
-            if (part.type === 'text') received?.(msg.params.threadId, part.text)
+            if (part.type === 'text') received.get(msg.params.threadId)?.(part.text)
         }
         const entry = requests.get(msg.id)
         if (!entry || msg.method) return
@@ -178,14 +180,16 @@ export async function testCLI(home: string, journal: Journal, token: string) {
       if (!loaded.has(id)) {
         bindings.delete(id)
         supportsBackground.delete(id)
-        await api('session.unregister', binding)
+        await api('session.unregister', binding).catch(() => {
+          sessionErrors++
+        })
       }
     const views = new Map()
     if (native?.codex)
-      for (const id of loaded) {
-        const t = await read(id).catch(() => null)
+      sessionErrors += await pollSessions(loaded, async (id) => {
+        const t = await read(id)
         if (t?.id === id && !t.ephemeral && t.threadSource === 'user') views.set(id, t)
-      }
+      })
     const foreground = views.size
       ? matchTerminals(
           Array.from(views.values(), (t) => ({
@@ -196,16 +200,16 @@ export async function testCLI(home: string, journal: Journal, token: string) {
           await terminals(configuredSocket),
         )
       : new Set<string>()
-    for (const id of loaded) {
+    sessionErrors += await pollSessions(loaded, async (id) => {
       const thread = native?.codex ? views.get(id) : await read(id).catch(() => null)
-      if (!thread || thread.id !== id || !['idle', 'active'].includes(thread.status.type)) continue
+      if (!thread || thread.id !== id || !['idle', 'active'].includes(thread.status.type)) return
       const busy = thread.status.type !== 'idle'
       const existing = bindings.has(id)
       if (!existing) {
         // A metadata read alone does not subscribe this connection to tool events.
         // Only attach to a thread still loaded by this server.
         const live = await loadedThreads(page, id)
-        if (!live.has(id) || stopped || !connected) continue
+        if (!live.has(id) || stopped || !connected) return
         // A newly opened thread may have no persisted history yet.
         // Leave it unbound until subscription succeeds, and keep polling peers.
         const attached = await rpc('thread/resume', { threadId: id, excludeTurns: true }).catch(
@@ -215,13 +219,17 @@ export async function testCLI(home: string, journal: Journal, token: string) {
             return null
           },
         )
-        if (!attached || attached.thread.id !== id || stopped || !connected) continue
+        if (!attached || attached.thread.id !== id || stopped || !connected) return
         waiting.delete(id)
         const registered = await api('session.register', id, {
           name: (native?.codex ? 'codex-' : 'codex-test-') + id.slice(-8),
           description: native?.codex ? 'Codex CLI' : 'Isolated Codex CLI',
           busy,
         })
+        if (stopped || !connected) {
+          await api('session.unregister', id)
+          return
+        }
         bindings.set(id, id)
         if (
           native?.codex &&
@@ -234,7 +242,8 @@ export async function testCLI(home: string, journal: Journal, token: string) {
           busy,
           ...(supportsBackground.has(id) ? { background: !foreground.has(id) } : {}),
         })
-      if (busy || stopped) continue
+      if (busy || stopped) return
+      if (!(await queueEmpty(rpc, id)) || stopped || !connected) return
       const offer = (await api('sync', id, { journal_id: journal.id })) as {
         binding_id: string
         attempt: number
@@ -244,7 +253,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
         body: string
         expires_at: string
       } | null
-      if (!offer || offer.binding_id !== id) continue
+      if (!offer || offer.binding_id !== id) return
       const item = {
         session: id,
         binding: id,
@@ -252,7 +261,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
         attempt: offer.attempt,
         expires: Date.parse(offer.expires_at),
       }
-      if (!(await canWake(rpc, id).catch(() => false))) continue
+      if (!(await canWake(rpc, id).catch(() => false))) return
       const outcome = await dispatch(
         journal,
         item,
@@ -269,19 +278,23 @@ export async function testCLI(home: string, journal: Journal, token: string) {
             ']\n' +
             offer.body
           const receipt = new Promise<boolean>((resolve) => {
-            received = (thread, text) => {
-              if (thread === id && text.startsWith(marker + '\n')) resolve(true)
-            }
+            received.set(id, (text) => {
+              if (text.startsWith(marker + '\n')) resolve(true)
+            })
           })
+          let timeout: NodeJS.Timeout | undefined
           try {
             await startTurn(rpc, id, offer.message_id, message)
             const consumed = await Promise.race([
               receipt,
-              new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5000)),
+              new Promise<boolean>((resolve) => {
+                timeout = setTimeout(() => resolve(false), 5000)
+              }),
             ])
             return consumed ? 'delivered' : 'accepted'
           } finally {
-            received = undefined
+            clearTimeout(timeout)
+            received.delete(id)
           }
         },
         async (delivery_id, binding, state) => {
@@ -298,7 +311,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
           attempt: item.attempt,
           state: 'uncertain',
         })
-    }
+    })
   }
   let timer: NodeJS.Timeout
   async function tick() {
@@ -317,6 +330,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
     status: () => ({
       connected,
       loaded: bindings.size,
+      sessionErrors,
       waitingForFirstMessage: waiting.size,
       observed,
       verified,

@@ -1,3 +1,4 @@
+import { pollSessions } from '../../delivery/poll.js'
 import { profiles } from '../../../ipc/profiles.js'
 import { receipt } from './receipt.js'
 import { lstatSync, readFileSync, readdirSync } from 'node:fs'
@@ -39,6 +40,7 @@ export function testClaude(home: string, journal: Journal, token: string) {
   const api = connection(token)
   const active = new Map<number, Session>()
   let stopped = false
+  let sessionErrors = 0
   function current(pid: number) {
     const record = read(join(dir, pid + '.json')) as Session
     if (
@@ -145,9 +147,11 @@ export function testClaude(home: string, journal: Journal, token: string) {
         )
       ) {
         active.delete(pid)
-        await api('session.unregister', s.sessionId)
+        await api('session.unregister', s.sessionId).catch(() => {
+          sessionErrors++
+        })
       }
-    for (const s of unique) {
+    sessionErrors += await pollSessions(unique, async (s) => {
       if (stopped) return
       const id = s.sessionId
       const busy = s.status !== 'idle'
@@ -159,7 +163,7 @@ export function testClaude(home: string, journal: Journal, token: string) {
         })
         active.set(s.pid, s)
       } else await api('session.presence', id, { busy })
-      if (busy) continue
+      if (busy || stopped || verify(s).status !== 'idle') return
       const d = (await api('sync', id, { journal_id: journal.id })) as {
         binding_id: string
         attempt: number
@@ -169,7 +173,7 @@ export function testClaude(home: string, journal: Journal, token: string) {
         body: string
         expires_at: string
       } | null
-      if (!d || d.binding_id !== id) continue
+      if (!d || d.binding_id !== id) return
       const item = {
         session: id,
         binding: id,
@@ -214,7 +218,7 @@ export function testClaude(home: string, journal: Journal, token: string) {
           attempt: item.attempt,
           state: 'uncertain',
         })
-    }
+    })
   }
   let timer: NodeJS.Timeout
   async function tick() {
@@ -231,7 +235,7 @@ export function testClaude(home: string, journal: Journal, token: string) {
   let running = tick()
   return {
     command,
-    status: () => ({ loaded: active.size }),
+    status: () => ({ loaded: active.size, sessionErrors }),
     stop: async () => {
       stopped = true
       clearTimeout(timer)

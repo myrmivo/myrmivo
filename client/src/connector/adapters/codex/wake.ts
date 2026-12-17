@@ -2,6 +2,11 @@ import { loadedThreads } from './loaded.ts'
 
 type Rpc = (method: string, params: object) => Promise<any>
 
+export async function queueEmpty(rpc: Rpc, threadId: string) {
+  const queue = await rpc('thread/queue/list', { threadId, limit: 1 })
+  return Array.isArray(queue.data) && queue.data.length === 0 && !queue.nextCursor
+}
+
 // Do not overtake input queued by the user or a previous connector.
 export async function canWake(rpc: Rpc, threadId: string) {
   const live = await loadedThreads(
@@ -9,8 +14,7 @@ export async function canWake(rpc: Rpc, threadId: string) {
     threadId,
   )
   if (!live.has(threadId)) return false
-  const queue = await rpc('thread/queue/list', { threadId, limit: 1 })
-  if (!Array.isArray(queue.data) || queue.data.length || queue.nextCursor) return false
+  if (!(await queueEmpty(rpc, threadId))) return false
   const { thread } = await rpc('thread/read', { threadId, includeTurns: false })
   return thread.id === threadId && thread.status.type === 'idle'
 }

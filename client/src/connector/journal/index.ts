@@ -43,6 +43,15 @@ export class Journal {
     const result = this.db
       .prepare('UPDATE attempts SET state=? WHERE delivery=? AND binding=? AND state=?')
       .run(state, delivery, binding, expected)
+    // Reconciliation can finish while the original acknowledgement is in flight.
+    if (
+      !result.changes &&
+      state === 'confirmed' &&
+      this.db
+        .prepare("SELECT 1 FROM attempts WHERE delivery=? AND binding=? AND state='confirmed'")
+        .get(delivery, binding)
+    )
+      return
     if (!result.changes) throw new Error('Invalid delivery transition or binding')
   }
   pending() {
