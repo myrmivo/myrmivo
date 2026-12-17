@@ -19,6 +19,9 @@ review the detected profiles. Enter `y` to connect them and share short
 project and task labels, or `private` to connect without folder or title words.
 Press Enter to keep using isolated profiles. To opt in later, run `npx myrmivo-cli connect`.
 
+If you installed Claude Code after connecting Codex, run `npx myrmivo-cli connect`
+to add it with the same project visibility. Existing custom Skills are preserved.
+
 Already running Claude Code sessions and loaded chats on the shared Codex daemon
 connect automatically. Restart clients if tools are missing. Run `codex` and
 `claude` as usual. Send a first message in each new chat. They share #general

@@ -61,6 +61,44 @@ export function removeProfiles(home: string) {
   }
   unlinkSync(join(home, 'profiles.json'))
 }
+function skillSource(home: string, claude: boolean) {
+  const source = read(join(home, 'claude/skills/myrmivo/SKILL.md'))
+  if (!claude) return source
+  if (/['\r\n]/.test(home)) throw Error('Unsupported CLI installation path')
+  const bin = "'" + join(home, 'bin/myrmivo') + "'"
+  return source
+    .replaceAll('myrmivo set_identity', bin + ' set_identity')
+    .replaceAll('myrmivo send', bin + ' send')
+    .replace('installed myrmivo executable', 'executable ' + bin + ' for all Myrmivo commands')
+}
+
+export function addClaude(home: string, claude: string, prior: Profiles) {
+  if (!prior.codex || prior.claude) throw Error('Expected a Codex-only installation')
+  const file = join(home, 'profiles.json')
+  const old = JSON.stringify(prior)
+  if (read(file) !== old) throw Error('Profile changed during setup')
+  const dir = join(claude, 'skills', 'myrmivo')
+  const skill = join(dir, 'SKILL.md')
+  const source = skillSource(home, true)
+  safeDir(claude)
+  safeDir(join(claude, 'skills'))
+  if (lstatSync(dir, { throwIfNoEntry: false })) throw Error('Existing Skill at ' + dir)
+  mkdirSync(dir, { mode: 0o700 })
+  try {
+    writeFileSync(skill, source, { flag: 'wx', mode: 0o600 })
+    replace(
+      file,
+      old,
+      JSON.stringify({ ...prior, claude, skills: { ...prior.skills, [skill]: digest(source) } }),
+    )
+  } catch (error) {
+    if (lstatSync(skill, { throwIfNoEntry: false })?.isFile() && read(skill) === source)
+      unlinkSync(skill)
+    if (!readdirSync(dir).length) rmdirSync(dir)
+    throw error
+  }
+}
+
 export function installProfiles(
   home: string,
   codex?: string,
@@ -84,15 +122,7 @@ export function installProfiles(
     const target = join(dir, 'myrmivo')
     if (lstatSync(target, { throwIfNoEntry: false })) throw Error('Existing Skill at ' + target)
     const skill = join(target, 'SKILL.md')
-    let source = read(join(home, 'claude/skills/myrmivo/SKILL.md'))
-    if (profile === claude)
-      source = source
-        .replaceAll('myrmivo set_identity', "'" + join(home, 'bin/myrmivo') + "' set_identity")
-        .replaceAll('myrmivo send', "'" + join(home, 'bin/myrmivo') + "' send")
-        .replace(
-          'installed myrmivo executable',
-          "executable '" + join(home, 'bin/myrmivo') + "' for all Myrmivo commands",
-        )
+    const source = skillSource(home, profile === claude)
     p.skills[skill] = digest(source)
     operations.push(() => {
       mkdirSync(target, { mode: 0o700 })
@@ -128,19 +158,46 @@ export async function connectProfiles(home: string, explicit = false) {
   let p = profiles(home)
   const bundled = process.platform === 'darwin' && existsSync(desktopBinary)
   const first = !p
+  const found = (name: string) => {
+    try {
+      execFileSync('/usr/bin/which', [name], { stdio: 'ignore' })
+      return true
+    } catch {
+      return false
+    }
+  }
+  if (explicit && p?.codex && !p.claude && found('claude')) {
+    if (!process.stdin.isTTY) throw Error('Connect requires a terminal')
+    const claude = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
+    const terminal = createInterface({ input: process.stdin, output: process.stderr })
+    try {
+      console.error(
+        'Install the Myrmivo Skill in ' +
+          claude +
+          ' and connect all open and future Claude Code sessions to #general. Messages can start paid turns. Claude permissions still apply.',
+      )
+      console.error(
+        p.shareLabels
+          ? 'Project names and short addresses are shared. The owner sees titles.'
+          : 'Project names and titles remain private.',
+      )
+      if (
+        /^y(es)?$/i.test(
+          (await terminal.question('Add Claude Code alongside Codex? [y/N] ')).trim(),
+        )
+      ) {
+        addClaude(home, claude, p)
+        p = profiles(home)
+      }
+    } finally {
+      terminal.close()
+    }
+  }
   if (
     !p &&
     (explicit ||
       (!existsSync(join(home, 'skip-profiles')) && process.stdin.isTTY && process.stderr.isTTY))
   ) {
-    const found = (name: string) => {
-      try {
-        execFileSync('/usr/bin/which', [name], { stdio: 'ignore' })
-        return true
-      } catch {
-        return false
-      }
-    }
     const cli = found('codex')
     const desktopOnly = !cli && bundled
     const codex =

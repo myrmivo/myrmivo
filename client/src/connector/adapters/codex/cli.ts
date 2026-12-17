@@ -356,6 +356,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
       connected,
       loaded: bindings.size,
       desktop: app?.status(),
+      mcp: mcp.diagnostics(),
       sessionErrors,
       waitingForFirstMessage: waiting.size,
       observed,

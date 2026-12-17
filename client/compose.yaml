@@ -10,7 +10,7 @@ services:
       interval: 2s
       retries: 30
   app:
-    image: myrmivo-dev:0.0.1
+    image: myrmivo-dev:0.0.2
     environment:
       PGHOST: db
       MYRMIVO_OWNER_TOKEN: ${MYRMIVO_OWNER_TOKEN:?required}

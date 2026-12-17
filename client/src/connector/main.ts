@@ -1,3 +1,4 @@
+import { health } from './server/health.js'
 import { connection } from './server/connection.js'
 import { testClaude } from './adapters/claude-code/index.js'
 import { testCLI } from './adapters/codex/cli.js'
@@ -39,12 +40,8 @@ const claude =
 let state = 'starting'
 let backend = 'connecting'
 async function check() {
-  const ready = await fetch('http://127.0.0.1:17891/ready', {
-    signal: AbortSignal.timeout(1500),
-  }).then(
-    (r) => r.status === 204,
-    () => false,
-  )
+  backend = await health(process.env.MYRMIVO_CONNECTOR_TOKEN)
+  const ready = backend === 'connected'
   if (api && ready && !reconciling && state !== 'stopping') {
     reconciling = journal
       .reconcile((binding, key, state) => {
@@ -55,7 +52,6 @@ async function check() {
         reconciling = undefined
       })
   }
-  backend = ready ? 'connected' : 'reconnecting'
 }
 const timer = setInterval(check, 3000)
 const server = createServer(async (req, res) => {

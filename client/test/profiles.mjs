@@ -11,7 +11,7 @@ import {
   appendFileSync,
   symlinkSync,
 } from 'node:fs'
-import { installProfiles, removeProfiles } from '../src/cli/setup/profiles.ts'
+import { addClaude, installProfiles, removeProfiles } from '../src/cli/setup/profiles.ts'
 import { profiles } from '../src/ipc/profiles.ts'
 function setup() {
   const home = mkdtempSync(join(tmpdir(), 'myr-profiles-'))
@@ -65,4 +65,31 @@ test('Desktop scope starts at consent and CLI profiles do not opt in implicitly'
   assert.equal(p.desktopOnly, true)
   assert.equal(p.desktopSince, p.since)
   removeProfiles(home)
+})
+test('add Claude without resetting Desktop consent, Codex settings or privacy', () => {
+  const { home, c, a, file } = setup()
+  installProfiles(home, c, undefined, false, true)
+  const prior = profiles(home)
+  const config = readFileSync(file, 'utf8')
+  addClaude(home, a, prior)
+  const after = profiles(home)
+  assert.equal(after.claude, a)
+  assert.equal(after.desktopSince, prior.desktopSince)
+  assert.equal(after.shareLabels, false)
+  assert.equal(readFileSync(file, 'utf8'), config)
+  assert.ok(readFileSync(a + '/skills/myrmivo/SKILL.md', 'utf8').includes(home + '/bin/myrmivo'))
+  assert.throws(() => addClaude(home, a, prior), /changed/)
+  removeProfiles(home)
+  assert.ok(!existsSync(a + '/skills/myrmivo'))
+})
+test('adding Claude leaves an unrelated Skill intact', () => {
+  const { home, c, a } = setup()
+  installProfiles(home, c)
+  const prior = profiles(home)
+  mkdirSync(a + '/skills/myrmivo', { recursive: true })
+  const skill = a + '/skills/myrmivo/SKILL.md'
+  writeFileSync(skill, 'user')
+  assert.throws(() => addClaude(home, a, prior), /Existing Skill/)
+  assert.equal(readFileSync(skill, 'utf8'), 'user')
+  assert.deepEqual(profiles(home), prior)
 })

@@ -55,11 +55,16 @@ export function endpoint(
   if (secret.length < 32) throw Error('Missing MCP capability')
   const proofs = new Proofs()
   const pending = new Map<string, { id: string; binding: string; expires: number }>()
+  const diagnostics = { metadataRejected: 0, unbound: 0, backendRejected: 0, backendFailed: 0 }
   async function invoke(p: Call) {
     const thread = p._meta?.threadId
     const binding = lookup(thread)
-    if (!thread || p._meta?.['x-codex-turn-metadata']?.thread_id !== thread) throw Error()
-    if (!binding)
+    if (!thread || p._meta?.['x-codex-turn-metadata']?.thread_id !== thread) {
+      diagnostics.metadataRejected++
+      throw Error()
+    }
+    if (!binding) {
+      diagnostics.unbound++
       return {
         isError: true,
         content: [
@@ -69,6 +74,7 @@ export function endpoint(
           },
         ],
       }
+    }
     const args = p.arguments ?? {}
     const tool = tools.find((t) => t.name === p.name)
     if (
@@ -101,7 +107,25 @@ export function endpoint(
         ],
       }
     }
-    const result = await backend(p.name === 'whoami' ? 'list' : p.name, binding, args)
+    let result
+    try {
+      result = await backend(p.name === 'whoami' ? 'list' : p.name, binding, args)
+    } catch (error) {
+      const rejected = error instanceof Error && error.message === 'Connector request rejected: 403'
+      if (rejected) diagnostics.backendRejected++
+      else diagnostics.backendFailed++
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: rejected
+              ? 'Myrmivo backend rejected the connector or session (403). Check that the backend and connector use the same installation.'
+              : 'Myrmivo backend request failed. Check the connector status.',
+          },
+        ],
+      }
+    }
     const output =
       p.name === 'whoami' ? (result as { self: boolean }[]).find((x) => x.self) : result
     return { content: [{ type: 'text', text: JSON.stringify(output) }] }
@@ -195,5 +219,5 @@ export function endpoint(
       )
     }
   })
-  return { server, complete }
+  return { server, complete, diagnostics: () => ({ ...diagnostics }) }
 }

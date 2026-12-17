@@ -71,13 +71,14 @@ try {
     "INSERT INTO messages(id,channel_id,body,request,personal,unknown_names,created_at) SELECT gen_random_uuid(),id,'marker','{}','{}','{}',now() FROM channels",
   )
   // Simulate schema drift only inside this disposable project.
-  sql('DELETE FROM myrmivo_schema_version WHERE version_id=5')
-  assert.throws(() => run(next), /database migration failed version=5 SQLSTATE=42P07/)
+  // Keep the migration sequence contiguous so Goose reaches the duplicate column.
+  sql('DELETE FROM myrmivo_schema_version WHERE version_id=8')
+  assert.throws(() => run(next), /database migration failed version=8 SQLSTATE=42701/)
   assert.equal(readlinkSync(home + '/current'), 'versions/0.1.0')
   assert.equal(run(next, 'status').state, 'unreachable')
   assert.ok(existsSync(home + '/versions/0.0.9/cli.mjs'))
   assert.throws(() => run(prior), /Refusing downgrade/)
-  sql('ALTER TABLE thread_resolutions RENAME TO test_conflict')
+  sql('INSERT INTO myrmivo_schema_version(version_id,is_applied) VALUES (8,true)')
   const ready = run(next)
   assert.equal(ready.version, '0.1.0')
   assert.equal(ready.backend, 'connected')

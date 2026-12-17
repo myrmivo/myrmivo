@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/labstack/echo/v5"
@@ -46,12 +49,18 @@ func main() {
 	}
 	defer stop()
 	notify := ui.Register(ctx, e, db, store, os.Getenv("MYRMIVO_OWNER_TOKEN"))
-	client.Register(e, db, store, os.Getenv("MYRMIVO_CONNECTOR_TOKEN"), notify)
+	token := os.Getenv("MYRMIVO_CONNECTOR_TOKEN")
+	client.Register(e, db, store, token, notify)
 	e.GET("/ready", func(c *echo.Context) error {
 		probe, stop := context.WithTimeout(c.Request().Context(), time.Second)
 		defer stop()
 		if db.PingContext(probe) != nil {
 			return c.NoContent(503)
+		}
+		if nonce := c.Request().Header.Get("X-Myrmivo-Challenge"); len(nonce) == 36 && len(token) >= 32 {
+			mac := hmac.New(sha256.New, []byte(token))
+			mac.Write([]byte("myrmivo-ready:" + nonce))
+			c.Response().Header().Set("X-Myrmivo-Proof", hex.EncodeToString(mac.Sum(nil)))
 		}
 		return c.NoContent(204)
 	})
