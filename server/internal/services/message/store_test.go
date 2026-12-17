@@ -72,6 +72,9 @@ func TestPostgres(t *testing.T) {
 	first, other := AgentID(uuid.NewString()), AgentID(uuid.NewString())
 	name, err := s.Register(ctx, first, "codex-api", "orders", true)
 	must(err)
+	if _, err = s.Register(ctx, first, "claude-api", "wrong family", false); err == nil {
+		t.Fatal("cross-client registration replaced a binding")
+	}
 	name2, err := s.Register(ctx, other, "codex-api", "unrelated", false)
 	must(err)
 	if name2 != name+"-2" {
@@ -107,6 +110,23 @@ func TestPostgres(t *testing.T) {
 	if restored != name {
 		t.Fatal(restored)
 	}
+	checkDescription := func(want string) {
+		var value string
+		must(db.QueryRow("SELECT coalesce(owner_description,description) FROM bindings WHERE id=$1", first).Scan(&value))
+		if value != want {
+			t.Fatalf("description %q, want %q", value, want)
+		}
+	}
+	custom := "API orders"
+	must(s.SetDescription(ctx, "@"+name, &custom))
+	_, err = s.Register(ctx, first, "codex-different", "checkout", false)
+	must(err)
+	checkDescription(custom)
+	hidden := ""
+	must(s.SetDescription(ctx, name, &hidden))
+	checkDescription("")
+	must(s.SetDescription(ctx, name, nil))
+	checkDescription("checkout")
 	journal := uuid.NewString()
 	data, err := s.OfferForJournal(ctx, first, journal)
 	must(err)
@@ -288,5 +308,94 @@ func TestPostgres(t *testing.T) {
 		} else if count != 0 || state(id) != "pending" {
 			t.Fatal("offered delivery cancelled")
 		}
+	}
+}
+
+func TestPairLimitPostgres(t *testing.T) {
+	if os.Getenv("MYRMIVO_TEST_DB") != "isolated" {
+		t.Skip("requires disposable postgres")
+	}
+	ctx := t.Context()
+	db, err := sql.Open("pgx", "")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(err)
+	defer db.Close()
+	must(migrations.Apply(ctx, db))
+	s, err := New(db)
+	must(err)
+	base := time.Now().UTC().Truncate(time.Second)
+	s.now = func() time.Time { return base }
+	a, b, c := AgentID(uuid.NewString()), AgentID(uuid.NewString()), AgentID(uuid.NewString())
+	an, err := s.Register(ctx, a, "codex-limit", "", false)
+	must(err)
+	bn, err := s.Register(ctx, b, "claude-limit", "", false)
+	must(err)
+	cn, err := s.Register(ctx, c, "claude-free", "", false)
+	must(err)
+	save := func(id AgentID, in Send) Receipt { t.Helper(); r, err := s.Save(ctx, id, in); must(err); return r }
+	first := Parse(uuid.NewString(), "", "@"+bn+" start")
+	save(a, first)
+	save(a, first)
+	for i := 1; i < 19; i++ {
+		if i%2 == 1 {
+			save(b, Parse(uuid.NewString(), first.ID, "@"+an+" answer"))
+		} else {
+			save(a, Parse(uuid.NewString(), "", "@"+bn+" question"))
+		}
+	}
+	results := make(chan Receipt, 2)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			r, err := s.Save(ctx, a, Parse(uuid.NewString(), "", "@"+bn+" last"))
+			if err != nil {
+				t.Error(err)
+			}
+			results <- r
+		})
+	}
+	wg.Wait()
+	if len((<-results).Blocked)+len((<-results).Blocked) != 1 {
+		t.Fatal("concurrent limit")
+	}
+	save("", Parse(uuid.NewString(), "", "@"+cn+" unrelated"))
+	mixed := Parse(uuid.NewString(), "", "@team @"+bn+" @"+cn+" @missing group")
+	r := save(a, mixed)
+	if len(r.Blocked) != 1 || r.Blocked[0] != bn || len(r.Unknown) != 1 {
+		t.Fatal(r)
+	}
+	var blocked, pending int
+	must(db.QueryRow("SELECT count(*) FILTER(WHERE binding_id=$2 AND state='loop_blocked' AND NOT ready),count(*) FILTER(WHERE binding_id=$3 AND state='pending') FROM deliveries WHERE message_id=$1", mixed.ID, b, c).Scan(&blocked, &pending))
+	if blocked != 1 || pending != 1 {
+		t.Fatal(blocked, pending)
+	}
+	restored, err := New(db)
+	must(err)
+	restored.now = s.now
+	s = restored
+	if len(save(b, Parse(uuid.NewString(), "", "@"+an+" reverse")).Blocked) != 1 {
+		t.Fatal("restart or reverse bypass")
+	}
+	base = base.Add(10 * time.Minute)
+	if len(save(b, Parse(uuid.NewString(), "", "@"+an+" after expiry")).Blocked) != 0 {
+		t.Fatal("expired limit")
+	}
+	for range 19 {
+		save(b, Parse(uuid.NewString(), "", "@"+an+" more"))
+	}
+	if len(save(a, Parse(uuid.NewString(), "", "@"+bn+" capped")).Blocked) != 1 {
+		t.Fatal("second limit")
+	}
+	save("", Parse(uuid.NewString(), "", "@"+bn+" continue"))
+	if len(save(a, Parse(uuid.NewString(), "", "@"+bn+" reset")).Blocked) != 0 {
+		t.Fatal("owner reset")
+	}
+	if len(save(a, mixed).Blocked) != 1 {
+		t.Fatal("replayed blocked message changed")
 	}
 }

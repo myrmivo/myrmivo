@@ -1,3 +1,4 @@
+import { directoryEntry } from '../../identity/name.js'
 import { pollSessions } from '../../delivery/poll.js'
 import { terminals, matchTerminals } from './terminal.js'
 import { profiles } from '../../../ipc/profiles.js'
@@ -26,6 +27,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
     : join(home, 'run/codex.sock')
   const api = connection(token)
   const supportsBackground = new Set<string>()
+  const descriptions = new Map<string, string>()
   const bindings = new Map<string, string>()
   const key = join(home, 'run/mcp-secret')
   try {
@@ -98,6 +100,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
     stream.on('close', () => {
       if (ws !== stream) return
       connected = false
+      descriptions.clear()
       bindings.clear()
       supportsBackground.clear()
       waiting.clear()
@@ -178,6 +181,7 @@ export async function testCLI(home: string, journal: Journal, token: string) {
     for (const id of waiting) if (!loaded.has(id)) waiting.delete(id)
     for (const [id, binding] of bindings)
       if (!loaded.has(id)) {
+        descriptions.delete(id)
         bindings.delete(id)
         supportsBackground.delete(id)
         await api('session.unregister', binding).catch(() => {
@@ -221,15 +225,20 @@ export async function testCLI(home: string, journal: Journal, token: string) {
         )
         if (!attached || attached.thread.id !== id || stopped || !connected) return
         waiting.delete(id)
+      }
+      const entry = native?.codex
+        ? directoryEntry('codex', thread.cwd, thread.name, native.shareLabels)
+        : { name: 'codex-test-' + id.slice(-8), description: 'Isolated Codex CLI' }
+      if (!existing || descriptions.get(id) !== entry.description) {
         const registered = await api('session.register', id, {
-          name: (native?.codex ? 'codex-' : 'codex-test-') + id.slice(-8),
-          description: native?.codex ? 'Codex CLI' : 'Isolated Codex CLI',
+          ...entry,
           busy,
         })
         if (stopped || !connected) {
           await api('session.unregister', id)
           return
         }
+        descriptions.set(id, entry.description)
         bindings.set(id, id)
         if (
           native?.codex &&

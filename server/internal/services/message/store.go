@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,12 +24,14 @@ type Send struct {
 }
 
 type Receipt struct {
+	Blocked      []string `json:"blocked_names,omitempty"`
 	ID           string   `json:"message_id"`
 	Unknown      []string `json:"unknown_names"`
 	NoRecipients bool     `json:"no_recipients"`
 }
 
 type Store struct {
+	limit pairLimit
 	db    *sqlx.DB
 	queue goque.TaskQueueManager
 	now   func() time.Time
@@ -40,7 +43,7 @@ func New(db *sql.DB) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Store{x, goque.NewTaskQueueManager(storage), time.Now}, nil
+	return &Store{limit: pairLimit{messages: 20, window: 10 * time.Minute}, db: x, queue: goque.NewTaskQueueManager(storage), now: time.Now}, nil
 }
 
 // Save accepts the authenticated binding separately from the request.
@@ -71,7 +74,8 @@ func (s *Store) Save(ctx context.Context, author AgentID, in Send) (Receipt, err
 			return Receipt{}, err
 		}
 		r.NoRecipients = empty && (in.Team || len(in.Names) > 0)
-		return r, nil
+		err = tx.SelectContext(ctx, &r.Blocked, "SELECT b.name FROM deliveries d JOIN bindings b ON b.id=d.binding_id WHERE d.message_id=$1 AND d.state='loop_blocked' ORDER BY b.name", in.ID)
+		return r, err
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Receipt{}, err
@@ -91,9 +95,11 @@ func (s *Store) Save(ctx context.Context, author AgentID, in Send) (Receipt, err
 	if err = tx.SelectContext(ctx, &directory, "SELECT id,name,coalesce(online_until>$1,false) AS online FROM bindings", now); err != nil {
 		return Receipt{}, err
 	}
+	labels := map[AgentID]string{}
 	names := map[string]AgentID{}
 	var online []AgentID
 	for _, b := range directory {
+		labels[b.ID] = b.Name
 		names[b.Name] = b.ID
 		if b.Online {
 			online = append(online, b.ID)
@@ -118,8 +124,21 @@ func (s *Store) Save(ctx context.Context, author AgentID, in Send) (Receipt, err
 	if err != nil {
 		return Receipt{}, err
 	}
+	r := Receipt{ID: m.ID, Unknown: m.Unknown, NoRecipients: len(targets) == 0 && (in.Team || len(in.Names) > 0)}
+	limited, err := s.limit.blocked(ctx, tx, channel, author, now)
+	if err != nil {
+		return Receipt{}, err
+	}
 	for _, binding := range targets {
 		id := uuid.NewString()
+		if limited[binding] {
+			_, err = tx.ExecContext(ctx, "INSERT INTO deliveries(id,message_id,binding_id,state,expires_at) VALUES($1,$2,$3,'loop_blocked',$4)", id, m.ID, binding, now)
+			if err != nil {
+				return Receipt{}, err
+			}
+			r.Blocked = append(r.Blocked, labels[binding])
+			continue
+		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO deliveries VALUES($1,$2,$3,'pending',$4)`, id, m.ID, binding, now.Add(24*time.Hour))
 		if err != nil {
 			return Receipt{}, err
@@ -133,7 +152,8 @@ func (s *Store) Save(ctx context.Context, author AgentID, in Send) (Receipt, err
 	if err = tx.Commit(); err != nil {
 		return Receipt{}, err
 	}
-	return Receipt{m.ID, m.Unknown, len(targets) == 0 && (in.Team || len(in.Names) > 0)}, nil
+	slices.Sort(r.Blocked)
+	return r, nil
 }
 
 func arrayJSON[T ~string](a []T) []byte {

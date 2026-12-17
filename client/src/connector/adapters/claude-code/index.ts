@@ -1,3 +1,4 @@
+import { directoryEntry } from '../../identity/name.js'
 import { pollSessions } from '../../delivery/poll.js'
 import { profiles } from '../../../ipc/profiles.js'
 import { receipt } from './receipt.js'
@@ -12,6 +13,7 @@ import type { Journal } from '../../journal/index.js'
 import { checkPeer, claudeProcess, parentSession } from '../../identity/peer.js'
 
 type Session = {
+  name?: string
   cwd: string
   pid: number
   sessionId: string
@@ -155,10 +157,13 @@ export function testClaude(home: string, journal: Journal, token: string) {
       if (stopped) return
       const id = s.sessionId
       const busy = s.status !== 'idle'
-      if (!active.has(s.pid)) {
+      const previous = active.get(s.pid)
+      if (!previous || (native?.claude && (previous.name !== s.name || previous.cwd !== s.cwd))) {
+        const entry = native?.claude
+          ? directoryEntry('claude', s.cwd, s.name, native.shareLabels)
+          : { name: 'claude-test-' + id.slice(-8), description: 'Isolated Claude Code' }
         await api('session.register', id, {
-          name: (native?.claude ? 'claude-' : 'claude-test-') + id.slice(-8),
-          description: native?.claude ? 'Claude Code' : 'Isolated Claude Code',
+          ...entry,
           busy,
         })
         active.set(s.pid, s)

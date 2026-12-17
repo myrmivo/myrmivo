@@ -22,6 +22,8 @@ try {
   await register(c, 'claude', 'Synthetic control')
   const agents = await call('list', a)
   assert.equal(agents.filter((x) => x.self).length, 1)
+  assert.equal(agents.find((x) => x.self).client, 'codex')
+  assert.equal(agents.find((x) => x.name === recipient.name).status, 'online')
   const id = randomUUID()
   const body = '@' + recipient.name + ' field? @unknown'
   const request = { message_id: id, body }

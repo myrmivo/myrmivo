@@ -26,6 +26,8 @@ func TestRoute(t *testing.T) {
 		{"empty", Message{Thread: "empty"}, nil},
 		{"agent root", Message{Author: "api"}, nil},
 		{"agent reply", Message{Author: "api", Thread: root}, nil},
+		{"self mention", Message{Author: "api", Personal: []AgentID{"api"}}, nil},
+		{"self and peer", Message{Author: "api", Personal: []AgentID{"api", "db"}}, []AgentID{"db"}},
 		{"explicit", Message{Thread: root, Personal: []AgentID{"db", "db"}}, []AgentID{"db"}},
 		{"team", Message{Thread: root, Team: true, Author: "api"}, []AgentID{"other", "web"}},
 	} {

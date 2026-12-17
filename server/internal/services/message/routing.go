@@ -40,7 +40,11 @@ func Route(m Message, history []Message, online []AgentID) ([]AgentID, error) {
 			}
 		}
 	case len(m.Personal)+len(m.Unknown) > 0:
-		ids = slices.Clone(m.Personal)
+		for _, id := range m.Personal {
+			if id != m.Author {
+				ids = append(ids, id)
+			}
+		}
 	case m.Author == "" && m.Thread != "":
 		for _, prev := range history {
 			if Root(prev) != m.Thread {

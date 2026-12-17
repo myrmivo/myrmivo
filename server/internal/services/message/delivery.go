@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/ruko1202/goque"
@@ -26,15 +27,30 @@ func (s *Store) Register(ctx context.Context, id AgentID, name, description stri
 	if _, err = tx.ExecContext(ctx, "LOCK TABLE bindings IN SHARE ROW EXCLUSIVE MODE"); err != nil {
 		return "", err
 	}
+	// Resolve the durable binding before looking for a new name. The same
+	// native UUID from a different client family must never inherit it.
 	var assigned string
+	err = tx.QueryRowContext(ctx, "SELECT name FROM bindings WHERE id=$1", id).Scan(&assigned)
+	if err == nil {
+		if strings.SplitN(assigned, "-", 2)[0] != strings.SplitN(name, "-", 2)[0] {
+			return "", errors.New("client family mismatch")
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE bindings SET online_until=$2,busy=$3,background=false,description=$4 WHERE id=$1", id, s.now().Add(45*time.Second), busy, description); err != nil {
+			return "", err
+		}
+		return assigned, tx.Commit()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
 	for i := 1; ; i++ {
 		candidate := name
 		if i > 1 {
-			candidate = fmt.Sprintf("%s-%d", name, i)
+			suffix := fmt.Sprintf("-%d", i)
+			candidate = strings.TrimRight(name[:min(len(name), 100-len(suffix))], "-") + suffix
 		}
 		err = tx.QueryRowContext(ctx, `INSERT INTO bindings(id,name,description,online_until,busy)
- SELECT $1,$2,$3,$4,$5 WHERE NOT EXISTS(SELECT 1 FROM bindings WHERE name=$2 AND id<>$1)
- ON CONFLICT(id) DO UPDATE SET online_until=excluded.online_until,busy=excluded.busy,background=false,description=excluded.description RETURNING name`, id, candidate, description, s.now().Add(45*time.Second), busy).Scan(&assigned)
+ VALUES($1,$2,$3,$4,$5) ON CONFLICT(name) DO NOTHING RETURNING name`, id, candidate, description, s.now().Add(45*time.Second), busy).Scan(&assigned)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}

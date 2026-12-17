@@ -24,7 +24,7 @@ const tools = [
   },
   {
     name: 'status',
-    description: 'Check an outgoing message',
+    description: 'Check each recipient after sending. Stop on loop_blocked. Never retry automatically.',
     inputSchema: schema({ message_id: text }, ['message_id']),
   },
 ]

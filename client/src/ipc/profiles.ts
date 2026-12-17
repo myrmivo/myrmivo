@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export type Profiles = {
+  shareLabels?: boolean
   since: number
   codex?: string
   claude?: string

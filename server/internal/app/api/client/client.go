@@ -99,7 +99,10 @@ func Register(e *echo.Echo, db *sql.DB, store *message.Store, token string, noti
 			return reply("delivery.push", data)
 		case "list":
 			var data json.RawMessage
-			if err := db.QueryRowContext(ctx, `SELECT json_agg(json_build_object('name',name,'description',description,'online',coalesce(online_until>now(),false),'self',id=$1) ORDER BY name) FROM bindings`, p.Binding).Scan(&data); err != nil {
+			if err := db.QueryRowContext(ctx, `SELECT json_agg(json_build_object('name',name,'client',split_part(name,'-',1),'description',coalesce(owner_description,description),
+ 'online',coalesce(online_until>now(),false),'self',id=$1,
+ 'status',CASE WHEN NOT coalesce(online_until>now(),false) THEN 'offline'
+ WHEN busy THEN 'busy' WHEN background THEN 'background' ELSE 'online' END) ORDER BY name) FROM bindings`, p.Binding).Scan(&data); err != nil {
 				return c.NoContent(503)
 			}
 			return reply("list", data)

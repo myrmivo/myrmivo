@@ -60,9 +60,14 @@ export function removeProfiles(home: string) {
   }
   unlinkSync(join(home, 'profiles.json'))
 }
-export function installProfiles(home: string, codex?: string, claude?: string) {
+export function installProfiles(
+  home: string,
+  codex?: string,
+  claude?: string,
+  shareLabels = false,
+) {
   if (claude && /['\r\n]/.test(home)) throw Error('Unsupported CLI installation path')
-  const p: Profiles = { since: Date.now(), codex, claude, excluded: [], skills: {} }
+  const p: Profiles = { since: Date.now(), shareLabels, codex, claude, excluded: [], skills: {} }
   const file = join(home, 'profiles.json')
   const operations: (() => void)[] = []
   if (claude) {
@@ -146,6 +151,7 @@ export async function connectProfiles(home: string, explicit = false) {
       : undefined
     if (!codex && !claude) return
     if (!process.stdin.isTTY) throw Error('Connect requires a terminal')
+    let shareLabels = false
     const terminal = createInterface({ input: process.stdin, output: process.stderr })
     try {
       console.error(
@@ -163,8 +169,12 @@ export async function connectProfiles(home: string, explicit = false) {
             claude +
             ' — install Skill and connect new sessions. Claude permissions still apply.',
         )
-      const answer = await terminal.question('Connect these profiles? [y/N] ')
-      if (!/^y(es)?$/i.test(answer.trim())) {
+      console.error(
+        'Agent addresses and descriptions can include project folder and chat title words visible across projects. Choose private to omit both. Existing addresses stay fixed.',
+      )
+      const answer = await terminal.question('Connect these profiles? [y/private/N] ')
+      shareLabels = /^y(es)?$/i.test(answer.trim())
+      if (!shareLabels && answer.trim().toLowerCase() !== 'private') {
         if (!existsSync(join(home, 'skip-profiles')))
           writeFileSync(join(home, 'skip-profiles'), '', { flag: 'wx' })
         return
@@ -172,7 +182,7 @@ export async function connectProfiles(home: string, explicit = false) {
     } finally {
       terminal.close()
     }
-    installProfiles(home, codex, claude)
+    installProfiles(home, codex, claude, shareLabels)
     p = profiles(home)
   }
   if (p?.codex) {
