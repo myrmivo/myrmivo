@@ -68,10 +68,48 @@ async function signedClaude(pid: number) {
   }
 }
 
-function processImage(pid: number) {
+async function imageRows(pids: number[]) {
   if (process.platform !== 'darwin') throw Error('Unsupported platform')
-  const output = run(fileURLToPath(new URL('./native/image', import.meta.url)), [String(pid)])
-  return parseImage(pid, output)
+  const { stdout } = await execute(
+    fileURLToPath(new URL('./native/image', import.meta.url)),
+    pids.map(String),
+    { timeout: 1500, maxBuffer: 16384 },
+  )
+  return stdout.trimEnd().split('\n')
+}
+
+// Share a single child process across concurrent checks. Never reuse rows
+// from an earlier batch, including checks before handing off a message.
+export function imageInspector(rows = imageRows) {
+  type Image = ReturnType<typeof parseImage>
+  type Item = { pid: number; resolve: (image: Image) => void; reject: (err: unknown) => void }
+  let queue: Item[] = []
+  async function flush() {
+    const items = queue
+    queue = []
+    for (let i = 0; i < items.length; i += 64) {
+      const batch = items.slice(i, i + 64)
+      try {
+        const lines = await rows(batch.map((item) => item.pid))
+        if (lines.length !== batch.length) throw Error('Incomplete process results')
+        batch.forEach(({ pid, resolve, reject }, index) => {
+          try {
+            resolve(parseImage(pid, lines[index]))
+          } catch (error) {
+            reject(error)
+          }
+        })
+      } catch (error) {
+        for (const item of batch) item.reject(error)
+      }
+    }
+  }
+  return (pid: number) =>
+    new Promise<Image>((resolve, reject) => {
+      if (!Number.isSafeInteger(pid) || pid <= 1 || pid > 99999) throw Error('Invalid PID')
+      if (!queue.length) setImmediate(flush)
+      queue.push({ pid, resolve, reject })
+    })
 }
 
 export class ImageFailure extends Error {
@@ -90,11 +128,11 @@ export function parseImage(pid: number, output: string) {
 }
 
 // Recheck the process lifetime and kernel code directory hash on every use.
-export function claudeVerifier(inspect = processImage, verify = signedClaude) {
+export function claudeVerifier(inspect = imageInspector(), verify = signedClaude) {
   const valid = new Map<number, { key: string; until: number }>()
   async function check(pid: number) {
     if (!Number.isSafeInteger(pid) || pid <= 1) throw Error('Invalid PID')
-    const before = inspect(pid)
+    const before = await inspect(pid)
     const cached = valid.get(pid)
     if (cached?.key === before.key && cached.until > Date.now()) return before
     if (cached?.key !== before.key) valid.delete(pid)
@@ -112,7 +150,7 @@ export function claudeVerifier(inspect = processImage, verify = signedClaude) {
         throw error
       }
     }
-    if (inspect(pid).key !== before.key) {
+    if ((await inspect(pid)).key !== before.key) {
       valid.delete(pid)
       throw Error('Claude process changed')
     }

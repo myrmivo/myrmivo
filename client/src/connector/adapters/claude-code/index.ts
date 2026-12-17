@@ -2,7 +2,8 @@ import { directoryEntry } from '../../identity/name.js'
 import { pollSessions } from '../../delivery/poll.js'
 import { profiles } from '../../../ipc/profiles.js'
 import { receipt } from './receipt.js'
-import { lstatSync, readFileSync, readdirSync } from 'node:fs'
+import { constants } from 'node:fs'
+import { open, lstat, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { connect, type Socket } from 'node:net'
@@ -46,10 +47,16 @@ function counts() {
   }
 }
 class InvalidRecord extends Error {}
-function read(path: string) {
-  const stat = lstatSync(path)
-  if (!stat.isFile() || stat.uid !== process.getuid?.()) throw Error('Untrusted session file')
-  return JSON.parse(readFileSync(path, 'utf8'))
+async function read(path: string) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const stat = await file.stat()
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.size > 1024 * 1024)
+      throw Error('Untrusted session file')
+    return JSON.parse(await file.readFile('utf8'))
+  } finally {
+    await file.close()
+  }
 }
 export function testClaude(home: string, journal: Journal, token: string) {
   const native = profiles(home)
@@ -64,9 +71,9 @@ export function testClaude(home: string, journal: Journal, token: string) {
   let sessionErrors = 0
   const identify = claudeVerifier()
   async function current(pid: number) {
-    function session() {
+    async function session() {
       try {
-        const record = read(join(dir, pid + '.json')) as Session
+        const record = (await read(join(dir, pid + '.json'))) as Session
         if (
           !record ||
           typeof record.messagingSocketPath !== 'string' ||
@@ -78,7 +85,7 @@ export function testClaude(home: string, journal: Journal, token: string) {
         throw new InvalidRecord()
       }
     }
-    const record = session()
+    const record = await session()
     if (
       record.pid !== pid ||
       !record.procStart ||
@@ -87,7 +94,7 @@ export function testClaude(home: string, journal: Journal, token: string) {
     )
       throw new InvalidRecord()
     const image = await identify(pid)
-    const fresh = session()
+    const fresh = await session()
     if (
       fresh.pid !== pid ||
       fresh.procStart !== record.procStart ||
@@ -152,14 +159,18 @@ export function testClaude(home: string, journal: Journal, token: string) {
     )
     const watch = receipt(path, s.sessionId, marker)
     const socket = connect(s.messagingSocketPath)
+    // A disconnect while waiting for asynchronous checks must not crash the daemon.
+    socket.on('error', () => socket.destroy())
     socket.setTimeout(3000, () => socket.destroy(Error('Inbox timeout')))
     try {
       await once(socket, 'connect')
       checkPeer(socket, s.pid, true)
-      const keys = readdirSync(dir)
-        .filter((n) => n.startsWith(s.pid + '.') && n.endsWith('.key'))
-        .map((n) => read(join(dir, n)))
-        .filter((k) => k.procStart === s.procStart)
+      const keys = []
+      for (const name of await readdir(dir)) {
+        if (!name.startsWith(s.pid + '.') || !name.endsWith('.key')) continue
+        const key = await read(join(dir, name))
+        if (key.procStart === s.procStart) keys.push(key)
+      }
       if (keys.length !== 1 || !keys[0].peerToken || (await verify(s)).status !== 'idle')
         throw Error('Not ready')
       const payload = [
@@ -172,8 +183,10 @@ export function testClaude(home: string, journal: Journal, token: string) {
           message: { role: 'user', content: marker + '\n' + body },
         },
       ]
+      if (socket.destroyed || !socket.writable) throw Error('Inbox closed')
+      const finished = once(socket, 'finish')
       socket.end(payload.map((x) => JSON.stringify(x) + '\n').join(''))
-      await once(socket, 'finish')
+      await finished
       return (await watch.received()) ? ('delivered' as const) : ('uncertain' as const)
     } finally {
       watch.close()
@@ -184,8 +197,11 @@ export function testClaude(home: string, journal: Journal, token: string) {
   async function poll() {
     const next = counts()
     const found: LiveSession[] = []
-    if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
-      const files = readdirSync(dir).filter((name) => /^[1-9]\d*\.json$/.test(name))
+    const directory = await lstat(dir).catch((error) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (directory?.isDirectory()) {
+      const files = (await readdir(dir)).filter((name) => /^[1-9]\d*\.json$/.test(name))
       for (let i = 0; i < files.length && !stopped; i += 4) {
         const batch = await Promise.allSettled(
           files.slice(i, i + 4).map((name) => current(parseInt(name, 10))),

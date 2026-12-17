@@ -90,3 +90,40 @@ test('unlinked code survives expiry only for the already verified live image', a
   failure = new MissingImage()
   await assert.rejects(verify(33), MissingImage)
 })
+
+test('async inspection batches only concurrent requests, isolating rejected rows', async () => {
+  const { imageInspector } = await import('../src/connector/identity/peer.ts')
+  const calls = []
+  const inspect = imageInspector(async (pids) => {
+    calls.push(pids)
+    return pids.map((p) => (p === 12 ? '12 inactive' : p + ' 100.000000 ' + 'a'.repeat(40) + ' 0'))
+  })
+  const jobs = [11, 12, 13].map(inspect)
+  assert.equal(calls.length, 0)
+  const results = await Promise.allSettled(jobs)
+  assert.deepEqual(
+    results.map((r) => r.status),
+    ['fulfilled', 'rejected', 'fulfilled'],
+  )
+  await inspect(11)
+  assert.deepEqual(calls, [[11, 12, 13], [11]])
+  const incomplete = imageInspector(async () => [])
+  await assert.rejects(incomplete(11), /Incomplete/)
+  await assert.rejects(inspect(100000), /Invalid PID/)
+})
+
+test('queued checks for the same PID inspect again after a process change', async () => {
+  let key = 'signed'
+  const verify = claudeVerifier(
+    async () => ({ key, desktop: false }),
+    async () => {
+      if (key !== 'signed') throw Error('unsigned')
+    },
+  )
+  await verify(33)
+  const a = verify(33),
+    b = verify(33)
+  key = 'other'
+  await a
+  await assert.rejects(b, /unsigned/)
+})
