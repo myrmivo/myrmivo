@@ -42,6 +42,21 @@ test(
   'macOS rejects the actual Node process as Claude',
   { skip: process.platform !== 'darwin' },
   async () => {
-    await assert.rejects(claudeVerifier()(process.pid))
+    const { execFileSync } = await import('node:child_process')
+    const { parseImage } = await import('../src/connector/identity/peer.ts')
+    const inspect = (pid) =>
+      parseImage(
+        pid,
+        execFileSync('client/dist/native/image', [String(pid)], { encoding: 'utf8' }).trim(),
+      )
+    await assert.rejects(claudeVerifier(inspect)(process.pid))
   },
 )
+
+test('kernel image records are exact, scoped to one process and contain no paths', async () => {
+  const { parseImage } = await import('../src/connector/identity/peer.ts')
+  const key = '32 1797258087.314014 ' + 'a'.repeat(40)
+  assert.deepEqual(parseImage(32, key + ' 1'), { key, desktop: true })
+  for (const text of [key, key + ' 2', key + ' 0\n' + key + ' 1', key.replace('32 ', '31 ') + ' 0'])
+    assert.throws(() => parseImage(32, text))
+})

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { build } from 'esbuild'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
@@ -36,4 +37,19 @@ for (const platform of ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64'
     join(root, 'prebuilds', platform, 'fs-native-extensions.node'),
     'dist/native/' + platform + '.node',
   )
+}
+
+if (process.platform === 'darwin') {
+  execFileSync('/usr/bin/clang', [
+    '-arch',
+    'arm64',
+    '-arch',
+    'x86_64',
+    '-Wall',
+    '-Werror',
+    '-O2',
+    'src/connector/identity/image.c',
+    '-o',
+    'dist/native/image',
+  ])
 }
