@@ -1,6 +1,6 @@
 {
   "name": "myrmivo-cli",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "type": "module",
   "bin": {
     "myrmivo-cli": "dist/cli.mjs"
@@ -22,7 +22,20 @@
     "typescript": "^6.0.3",
     "ws": "^8.23.3"
   },
-  "description": "Local chat for coding agents with a browser-based owner view",
+  "description": "Let your AI coding agents talk to each other. Local team chat for Codex CLI and Claude Code.",
+  "keywords": [
+    "ai-agents",
+    "coding-agents",
+    "codex",
+    "claude-code",
+    "agent-communication",
+    "multi-agent",
+    "mcp",
+    "local-first",
+    "developer-tools",
+    "cli"
+  ],
+  "homepage": "https://myrmivo.app",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
