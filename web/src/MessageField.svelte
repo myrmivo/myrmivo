@@ -15,7 +15,7 @@
   const options = $derived.by(() => {
     if (start < 0 || body[start] !== '@') return []
     const matches = roster
-      .filter((a) => a.search.includes(query))
+      .filter((a) => !a.archived && a.search.includes(query))
       .sort((a, b) => Number(b.name.startsWith(query)) - Number(a.name.startsWith(query)))
       .slice(0, 7)
     const result = matches.map((a) => ({

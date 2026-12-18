@@ -13,6 +13,9 @@ import (
 )
 
 type payload struct {
+	Desktop     bool            `json:"desktop"`
+	Family      string          `json:"family"`
+	Archived    *bool           `json:"archived"`
 	Project     string          `json:"project"`
 	Slug        string          `json:"slug"`
 	Attempt     int             `json:"attempt"`
@@ -55,19 +58,43 @@ func Register(e *echo.Echo, db *sql.DB, store *message.Store, token string, noti
 			return c.JSON(200, map[string]any{"v": 1, "type": kind, "request_id": req.ID, "payload": data})
 		}
 		p := req.Payload
+		// Only the local connector can inspect existing bindings. No new
+		// binding is created from a desktop metadata record.
+		if req.Type == "session.tracked" {
+			if p.Family != "codex" && p.Family != "claude" {
+				return c.NoContent(400)
+			}
+			var data json.RawMessage
+			if err := db.QueryRowContext(ctx, `SELECT coalesce(json_object_agg(id,archived),'{}') FROM bindings WHERE family=$1 AND desktop`, p.Family).Scan(&data); err != nil {
+				return c.NoContent(503)
+			}
+			return reply(req.Type, data)
+		}
 		if _, err := uuid.Parse(string(p.Binding)); err != nil {
 			return c.NoContent(400)
 		}
 		switch req.Type {
+		case "session.archive":
+			if p.Archived == nil {
+				return c.NoContent(400)
+			}
+			result, err := db.ExecContext(ctx, `UPDATE bindings SET archived=$2,online_until=NULL,busy=false,background=false WHERE id=$1 AND family=$3 AND desktop AND archived<>$2`, p.Binding, *p.Archived, p.Family)
+			if err != nil {
+				return c.NoContent(503)
+			}
+			if n, _ := result.RowsAffected(); n > 0 {
+				notify()
+			}
+			return reply(req.Type, nil)
 		case "session.register":
-			name, err := store.RegisterTitle(ctx, p.Binding, p.Name, p.Description, p.Busy, p.Title, p.Project)
+			name, err := store.RegisterTitle(ctx, p.Binding, p.Name, p.Description, p.Busy, p.Title, p.Project, p.Desktop)
 			if err != nil {
 				return c.NoContent(409)
 			}
 			notify()
 			return reply(req.Type, map[string]any{"name": name, "background_supported": true})
 		case "session.unregister", "session.presence":
-			res, err := db.ExecContext(ctx, `UPDATE bindings SET online_until=CASE WHEN $2 THEN NULL ELSE now()+interval '45 seconds' END,busy=$3,background=$4 WHERE id=$1`, p.Binding, req.Type == "session.unregister", p.Busy, p.Background)
+			res, err := db.ExecContext(ctx, `UPDATE bindings SET online_until=CASE WHEN $2 THEN NULL ELSE now()+interval '45 seconds' END,busy=$3,background=$4 WHERE id=$1 AND NOT archived`, p.Binding, req.Type == "session.unregister", p.Busy, p.Background)
 			if err != nil {
 				return c.NoContent(503)
 			}
@@ -104,7 +131,7 @@ func Register(e *echo.Echo, db *sql.DB, store *message.Store, token string, noti
 			var data json.RawMessage
 			if err := db.QueryRowContext(ctx, `SELECT json_agg(json_build_object('name',name,'client',family,'description',coalesce(owner_description,description),
  'online',coalesce(online_until>now(),false),'self',id=$1,'needs_identity',id=$1 AND NOT custom_name,
- 'status',CASE WHEN NOT coalesce(online_until>now(),false) THEN 'offline'
+ 'status',CASE WHEN archived THEN 'archived' WHEN NOT coalesce(online_until>now(),false) THEN 'offline'
  WHEN busy THEN 'busy' WHEN background THEN 'background' ELSE 'online' END) ORDER BY name) FROM bindings`, p.Binding).Scan(&data); err != nil {
 				return c.NoContent(503)
 			}
@@ -135,7 +162,11 @@ func Register(e *echo.Echo, db *sql.DB, store *message.Store, token string, noti
 			return reply("message.accepted", receipt)
 		case "status":
 			var data json.RawMessage
-			if err := db.QueryRowContext(ctx, `SELECT coalesce(json_agg(json_build_object('name',b.name,'state',d.state)) FILTER(WHERE d.id IS NOT NULL),'[]') FROM messages m LEFT JOIN deliveries d ON d.message_id=m.id LEFT JOIN bindings b ON b.id=d.binding_id WHERE m.author=$1 AND m.id=$2 GROUP BY m.id`, p.Binding, p.ID).Scan(&data); err != nil {
+			if err := db.QueryRowContext(ctx, `SELECT coalesce(json_agg(json_build_object('name',x.name,'state',x.state)) FILTER(WHERE x.name IS NOT NULL),'[]')
+ FROM messages m LEFT JOIN LATERAL (
+ SELECT b.name,d.state FROM deliveries d JOIN bindings b ON b.id=d.binding_id WHERE d.message_id=m.id
+ UNION ALL SELECT unnest(m.archived_names),'archived') x ON true
+ WHERE m.author=$1 AND m.id=$2 GROUP BY m.id`, p.Binding, p.ID).Scan(&data); err != nil {
 				return c.NoContent(404)
 			}
 			return reply("status", data)

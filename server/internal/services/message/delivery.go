@@ -17,9 +17,9 @@ var placeholder = regexp.MustCompile("-session(-[0-9]+)?$")
 var validName = regexp.MustCompile("^(codex|claude)-[a-z0-9][a-z0-9-]*$")
 
 func (s *Store) Register(ctx context.Context, id AgentID, name, description string, busy bool) (string, error) {
-	return s.RegisterTitle(ctx, id, name, description, busy, "", "")
+	return s.RegisterTitle(ctx, id, name, description, busy, "", "", false)
 }
-func (s *Store) RegisterTitle(ctx context.Context, id AgentID, name, description string, busy bool, title, project string) (string, error) {
+func (s *Store) RegisterTitle(ctx context.Context, id AgentID, name, description string, busy bool, title, project string, desktop bool) (string, error) {
 	family := strings.SplitN(name, "-", 2)[0]
 	if (project != "" && (!addressPattern.MatchString(project) || len(project) > 41)) || id == "" || !validName.MatchString(name) || len(name) > 100 {
 		return "", errors.New("invalid registration")
@@ -35,9 +35,12 @@ func (s *Store) RegisterTitle(ctx context.Context, id AgentID, name, description
 	// Resolve the durable binding before looking for a new name. The same
 	// native UUID from a different client family must never inherit it.
 	var assigned, original string
-	var custom bool
-	err = tx.QueryRowContext(ctx, "SELECT name,family,custom_name FROM bindings WHERE id=$1", id).Scan(&assigned, &original, &custom)
+	var custom, archived bool
+	err = tx.QueryRowContext(ctx, "SELECT name,family,custom_name,archived FROM bindings WHERE id=$1", id).Scan(&assigned, &original, &custom, &archived)
 	if err == nil {
+		if archived {
+			return "", errors.New("archived session")
+		}
 		if original != family {
 			return "", errors.New("client family mismatch")
 		}
@@ -48,7 +51,7 @@ func (s *Store) RegisterTitle(ctx context.Context, id AgentID, name, description
 				return "", err
 			}
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE bindings SET title=$5,project_slug=$6,online_until=$2,busy=$3,background=false,description=$4 WHERE id=$1", id, s.now().Add(45*time.Second), busy, description, title, project); err != nil {
+		if _, err = tx.ExecContext(ctx, "UPDATE bindings SET desktop=$7,title=$5,project_slug=$6,online_until=$2,busy=$3,background=false,description=$4 WHERE id=$1", id, s.now().Add(45*time.Second), busy, description, title, project, desktop); err != nil {
 			return "", err
 		}
 		return assigned, tx.Commit()
@@ -62,8 +65,8 @@ func (s *Store) RegisterTitle(ctx context.Context, id AgentID, name, description
 			suffix := fmt.Sprintf("-%d", i)
 			candidate = strings.TrimRight(name[:min(len(name), 100-len(suffix))], "-") + suffix
 		}
-		err = tx.QueryRowContext(ctx, `INSERT INTO bindings(id,name,description,online_until,busy,family,title,project_slug)
- SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE NOT EXISTS(SELECT 1 FROM address_history WHERE name=$2) ON CONFLICT(name) DO NOTHING RETURNING name`, id, candidate, description, s.now().Add(45*time.Second), busy, family, title, project).Scan(&assigned)
+		err = tx.QueryRowContext(ctx, `INSERT INTO bindings(id,name,description,online_until,busy,family,title,project_slug,desktop)
+ SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 WHERE NOT EXISTS(SELECT 1 FROM address_history WHERE name=$2) ON CONFLICT(name) DO NOTHING RETURNING name`, id, candidate, description, s.now().Add(45*time.Second), busy, family, title, project, desktop).Scan(&assigned)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -115,7 +118,11 @@ func (s *Store) Run(ctx context.Context) (func(), error) {
 }
 
 func (s *Store) Expire(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE deliveries SET state=CASE WHEN offered_at IS NULL THEN 'expired' ELSE 'uncertain' END WHERE state='pending' AND expires_at<=$1`, s.now())
+	now := s.now()
+	if _, err := s.db.ExecContext(ctx, `UPDATE deliveries SET state=CASE WHEN offered_at IS NULL THEN 'expired' ELSE 'uncertain' END WHERE state='pending' AND expires_at<=$1`, now); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE bindings SET online_until=NULL,busy=false,background=false WHERE online_until<=$1`, now)
 	return err
 }
 
@@ -132,7 +139,7 @@ func (s *Store) OfferForJournal(ctx context.Context, id AgentID, journal string)
 	err := s.db.QueryRowContext(ctx, `WITH next AS (
  SELECT d.id FROM deliveries d JOIN bindings b ON b.id=d.binding_id JOIN messages m ON m.id=d.message_id
  WHERE b.id=$1 AND b.online_until>$2 AND NOT b.busy AND d.ready AND d.state='pending'
- AND (d.offered_at IS NULL OR d.offer_journal=NULLIF($3,'')::uuid) AND d.expires_at>$2 ORDER BY m.seq LIMIT 1 FOR UPDATE OF d SKIP LOCKED)
+ AND (d.offered_at IS NULL OR d.offer_journal=NULLIF($3,'')::uuid) AND d.expires_at>$2 ORDER BY m.seq LIMIT 1 FOR UPDATE OF b,d SKIP LOCKED)
  UPDATE deliveries d SET offered_at=coalesce(d.offered_at,$2), offer_journal=NULLIF($3,'')::uuid FROM next, messages m LEFT JOIN bindings a ON a.id=m.author
  WHERE d.id=next.id AND d.message_id=m.id
  RETURNING json_build_object('delivery_id',d.id,'attempt',d.attempt,'message_id',m.id,'binding_id',d.binding_id,'author',a.name,'body',m.body,'expires_at',d.expires_at)`, id, s.now(), journal).Scan(&result)
@@ -202,7 +209,7 @@ func (s *Store) RetryUncertain(ctx context.Context, id string, attempt int) (boo
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, `UPDATE deliveries SET attempt=attempt+1,state='pending',
  ready=false,offered_at=NULL,offer_journal=NULL
- WHERE id=$1 AND attempt=$2 AND state='uncertain' AND expires_at>$3`, id, attempt, s.now())
+ WHERE id=$1 AND attempt=$2 AND state='uncertain' AND expires_at>$3 AND EXISTS(SELECT 1 FROM bindings b WHERE b.id=deliveries.binding_id AND NOT b.archived FOR SHARE)`, id, attempt, s.now())
 	if err != nil {
 		return false, err
 	}

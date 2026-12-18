@@ -7,6 +7,7 @@
     body: string
     author: string
     created: string
+    archived?: string[]
     unknown: string[]
     empty: boolean
     deliveries: {
@@ -415,6 +416,7 @@
     </span>
     <strong>{m.author}</strong> <small>{time(m)}</small>
     <p>{m.body}</p>
+    {#if m.archived?.length}<em>Not sent to archived chats · {m.archived.join(', ')}</em>{/if}
     {#if m.empty || m.unknown.length}<em>
         {m.empty ? 'No recipients found' : 'Unknown'}
         {m.unknown.join(', ')}

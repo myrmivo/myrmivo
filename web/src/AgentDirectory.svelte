@@ -22,7 +22,12 @@
   const groups = $derived.by(() => {
     const map = new Map<string, Roster>()
     for (const a of roster) {
-      if (term ? !a.search.includes(term) : filter !== 'All' && a.online !== (filter === 'Online'))
+      if (
+        term
+          ? !a.search.includes(term)
+          : filter !== 'All' &&
+            (filter === 'Archived' ? !a.archived : a.archived || a.online !== (filter === 'Online'))
+      )
         continue
       const key = a.pinned ? '' : a.project
       const rows = map.get(key) ?? []
@@ -72,7 +77,7 @@
     bind:value={query}
   />
   <nav aria-label="Agent status">
-    {#each ['All', 'Online', 'Offline'] as label}
+    {#each ['All', 'Online', 'Offline', 'Archived'] as label}
       <button
         aria-pressed={!term && filter === label}
         onclick={() => {
@@ -119,7 +124,7 @@
         <div class="info">
           <strong>{a.title}</strong>
           <code>@{a.name}</code>
-          <button onclick={() => copy(a.name)}>
+          <button disabled={a.archived} onclick={() => copy(a.name)}>
             {copied === a.name ? 'Copied' : 'Copy mention'}
           </button>
           {#if failed === a.name}<small>Select the address above to copy it.</small>{/if}
@@ -175,6 +180,9 @@
   .group {
     color: var(--text);
     border-radius: 7px;
+  }
+  nav {
+    flex-wrap: wrap;
   }
   nav button {
     flex: 1;

@@ -1,5 +1,6 @@
 export type Agent = {
   name: string
+  archived?: boolean
   online: boolean
   busy: boolean
   background?: boolean
@@ -43,7 +44,15 @@ export function buildDirectory(
         project: project || 'Other',
         pinned: favorites.has(a.name),
         last: dates.get(a.name) || 0,
-        state: !a.online ? 'Offline' : a.busy ? 'Busy' : a.background ? 'Background' : 'Online',
+        state: a.archived
+          ? 'Archived'
+          : !a.online
+            ? 'Offline'
+            : a.busy
+              ? 'Busy'
+              : a.background
+                ? 'Background'
+                : 'Online',
         search: [a.title, '@' + a.name, a.description].join(' ').toLowerCase(),
       }
     })

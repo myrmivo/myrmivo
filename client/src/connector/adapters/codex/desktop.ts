@@ -1,3 +1,4 @@
+import { codexArchives, reconcileArchives } from '../archives.js'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { join, basename } from 'node:path'
@@ -258,9 +259,15 @@ export function desktop(
     } catch {
       errors++
     }
+    const metadata = await reconcileArchives(
+      api,
+      'codex',
+      (ids) => codexArchives(profile, ids),
+      chats.map((c) => c.id),
+    )
     const views = new Map<string, ReturnType<typeof snapshot>>()
     for (const c of chats) {
-      if (cli(c.id)) continue
+      if (cli(c.id) || metadata.get(c.id) !== false) continue
       try {
         const view = io.snapshot(c)
         if (view) views.set(c.id, view)
@@ -287,7 +294,7 @@ export function desktop(
       }
       const entry = desktopEntry(view.cwd, titles?.get(id), labels)
       if (active.get(id) !== JSON.stringify(entry)) {
-        await sessions.register(id, { ...entry, busy })
+        await sessions.register(id, { ...entry, busy, desktop: true })
         active.set(id, JSON.stringify(entry))
       } else await sessions.presence(id, { busy }, () => active.delete(id))
       if (stopped || cli(id)) return
@@ -303,7 +310,13 @@ export function desktop(
       const current = (await io.discover(profile)).find(
         (x) => x.id === id && x.pid === c.pid && x.path === c.path,
       )
-      if (!current || io.snapshot(current)?.busy !== false || !io.empty(profile, id)) return
+      if (
+        !current ||
+        codexArchives(profile, [id]).get(id) !== false ||
+        io.snapshot(current)?.busy !== false ||
+        !io.empty(profile, id)
+      )
+        return
       const item = {
         session: id,
         binding: id,

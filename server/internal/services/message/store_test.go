@@ -311,7 +311,7 @@ func TestPostgres(t *testing.T) {
 	}
 	t.Run("agent identity is one-time, owner wins and aliases stay bound", func(t *testing.T) {
 		id := AgentID(uuid.NewString())
-		old, err := s.RegisterTitle(ctx, id, "codex-shop-session", "Codex", false, "Checkout UI", "shop")
+		old, err := s.RegisterTitle(ctx, id, "codex-shop-session", "Codex", false, "Checkout UI", "shop", false)
 		must(err)
 		n, err := s.ClaimIdentity(ctx, id, "checkout-ui")
 		must(err)
@@ -325,7 +325,7 @@ func TestPostgres(t *testing.T) {
 		}
 		title := "My checkout"
 		must(s.EditAgent(ctx, n, "checkout", &title))
-		fixed, err = s.RegisterTitle(ctx, id, "codex-new", "Codex", false, "Renamed", "shop")
+		fixed, err = s.RegisterTitle(ctx, id, "codex-new", "Codex", false, "Renamed", "shop", false)
 		must(err)
 		if fixed != "checkout" {
 			t.Fatal(fixed)
@@ -448,4 +448,80 @@ func TestPairLimitPostgres(t *testing.T) {
 	if len(save(a, mixed).Blocked) != 1 {
 		t.Fatal("replayed blocked message changed")
 	}
+}
+
+func TestArchiveAndDisconnect(t *testing.T) {
+	if os.Getenv("MYRMIVO_TEST_DB") != "isolated" {
+		t.Skip("requires disposable postgres")
+	}
+	ctx := t.Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := sql.Open("pgx", "")
+	must(err)
+	defer db.Close()
+	must(migrations.Apply(ctx, db))
+	s, err := New(db)
+	must(err)
+	id := AgentID(uuid.NewString())
+	register := func() { _, err := s.Register(ctx, id, "claude-sleep", "Claude Desktop", true); must(err) }
+	register()
+	send := func(body string) Send {
+		m := Parse(uuid.NewString(), "", body)
+		_, err := s.Save(ctx, "", m)
+		must(err)
+		return m
+	}
+	check := func(m Send, want string) {
+		t.Helper()
+		var state string
+		must(db.QueryRow("SELECT coalesce(max(state),'none') FROM deliveries WHERE message_id=$1 AND binding_id=$2", m.ID, id).Scan(&state))
+		if state != want {
+			t.Fatalf("%s: %s want %s", m.Body, state, want)
+		}
+	}
+	update := func(set string) { _, err := db.Exec("UPDATE bindings SET "+set+" WHERE id=$1", id); must(err) }
+	group := send("@team group")
+	personal := send("@team @claude-sleep explicit")
+	offered := send("@team offered")
+	_, err = db.Exec("UPDATE deliveries SET offered_at=now() WHERE message_id=$1 AND binding_id=$2", offered.ID, id)
+	must(err)
+	update("online_until=NULL")
+	check(group, "cancelled")
+	check(personal, "pending")
+	check(offered, "pending")
+	check(send("@team while offline"), "none")
+	direct := send("@claude-sleep waiting")
+	check(direct, "pending")
+	register()
+	lost := send("@team lease")
+	update("online_until=now()-interval '1 minute'")
+	register()
+	check(lost, "cancelled")
+	update("archived=true,online_until=NULL")
+	check(direct, "cancelled")
+	check(personal, "cancelled")
+	check(offered, "pending")
+	if _, err = s.Register(ctx, id, "claude-sleep", "Claude Desktop", false); err == nil {
+		t.Fatal("archived session registered")
+	}
+	blocked := Parse(uuid.NewString(), "", "@claude-sleep archived")
+	for i := 0; i < 2; i++ {
+		r, err := s.Save(ctx, "", blocked)
+		must(err)
+		if len(r.Archived) != 1 || r.Archived[0] != "claude-sleep" || !r.NoRecipients {
+			t.Fatal(r)
+		}
+		check(blocked, "none")
+		if i == 0 {
+			update("archived=false")
+			register()
+		}
+	}
+	check(direct, "cancelled")
+	check(send("@claude-sleep new"), "pending")
 }

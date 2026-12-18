@@ -1,4 +1,5 @@
 import { bundled } from '../../client/src/cli/setup/images.ts'
+import { archiveScenario } from './archives.mjs'
 import { scenarios } from './scenarios.mjs'
 import { promisify } from 'node:util'
 import { execFile, execFileSync } from 'node:child_process'
@@ -61,7 +62,9 @@ try {
     )
   }
   await call('message.send', { message_id: id, body: 'Synthetic history marker' })
-  await scenarios(call, parseEnv(readFileSync(home + '/.env', 'utf8')).MYRMIVO_CONNECTOR_TOKEN)
+  const token = parseEnv(readFileSync(home + '/.env', 'utf8')).MYRMIVO_CONNECTOR_TOKEN
+  await scenarios(call, token)
+  await archiveScenario(token)
   await run('stop')
   await run()
   await run('uninstall')

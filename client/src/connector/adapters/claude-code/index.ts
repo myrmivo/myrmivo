@@ -1,3 +1,5 @@
+import { homedir } from 'node:os'
+import { claudeArchives, reconcileArchives } from '../archives.js'
 import { directoryEntry } from '../../identity/name.js'
 import { pollSessions } from '../../delivery/poll.js'
 import { profiles } from '../../../ipc/profiles.js'
@@ -20,6 +22,7 @@ import {
 } from '../../identity/peer.js'
 
 type Session = {
+  entrypoint?: string
   name?: string
   cwd: string
   pid: number
@@ -70,6 +73,13 @@ export function testClaude(home: string, journal: Journal, token: string) {
   let stopped = false
   let sessionErrors = 0
   const identify = claudeVerifier()
+  const desktop = native?.claude === join(homedir(), '.claude') && process.platform === 'darwin'
+  const scan = claudeArchives(
+    join(homedir(), 'Library/Application Support/Claude/claude-code-sessions'),
+  )
+  function managed(s: LiveSession) {
+    return desktop && (s.entrypoint === 'claude-desktop' || s.image.desktop)
+  }
   async function current(pid: number) {
     async function session() {
       try {
@@ -96,6 +106,7 @@ export function testClaude(home: string, journal: Journal, token: string) {
     const image = await identify(pid)
     const fresh = await session()
     if (
+      fresh.entrypoint !== record.entrypoint ||
       fresh.pid !== pid ||
       fresh.procStart !== record.procStart ||
       fresh.sessionId !== record.sessionId ||
@@ -109,6 +120,7 @@ export function testClaude(home: string, journal: Journal, token: string) {
     const fresh = await current(s.pid)
     if (
       stopped ||
+      fresh.entrypoint !== s.entrypoint ||
       fresh.image.key !== s.image.key ||
       fresh.procStart !== s.procStart ||
       fresh.sessionId !== s.sessionId ||
@@ -171,6 +183,8 @@ export function testClaude(home: string, journal: Journal, token: string) {
         const key = await read(join(dir, name))
         if (key.procStart === s.procStart) keys.push(key)
       }
+      if (managed(s) && (await scan()).get(s.sessionId) !== false)
+        throw Error('Desktop unavailable')
       if (keys.length !== 1 || !keys[0].peerToken || (await verify(s)).status !== 'idle')
         throw Error('Not ready')
       const payload = [
@@ -218,10 +232,19 @@ export function testClaude(home: string, journal: Journal, token: string) {
         }
       }
     }
-    const unique = found.filter(
+    const distinct = found.filter(
       (s) => found.filter((x) => x.sessionId === s.sessionId).length === 1,
     )
-    next.duplicate = found.length - unique.length
+    next.duplicate = found.length - distinct.length
+    const states = desktop
+      ? await reconcileArchives(
+          api,
+          'claude',
+          scan,
+          distinct.filter(managed).map((s) => s.sessionId),
+        )
+      : undefined
+    const unique = distinct.filter((s) => !managed(s) || states?.get(s.sessionId) === false)
     skipped = next
     for (const [pid, s] of active)
       if (
@@ -246,10 +269,11 @@ export function testClaude(home: string, journal: Journal, token: string) {
         const entry = native?.claude
           ? directoryEntry('claude', s.cwd, s.name, native.shareLabels)
           : { name: 'claude-test-' + id.slice(-8), description: 'Isolated Claude Code' }
-        if (s.image.desktop)
+        if (s.image.desktop || managed(s))
           entry.description = entry.description.replace('Claude Code', 'Claude Desktop')
         await sessions.register(id, {
           ...entry,
+          desktop: managed(s),
           busy,
         })
         active.set(s.pid, s)

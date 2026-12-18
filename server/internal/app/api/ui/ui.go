@@ -54,10 +54,10 @@ func (h *hub) notify() {
 }
 
 const snapshot = `SELECT json_build_object(
- 'agents',coalesce((SELECT json_agg(json_build_object('name',name,'title',coalesce(owner_title,title),'automatic',title,'custom',owner_title IS NOT NULL,'description',coalesce(owner_description,description),'online',coalesce(online_until>now(),false),'busy',busy,'background',background) ORDER BY name) FROM bindings),'[]'),
- 'messages',coalesce((SELECT json_agg(json_build_object('id',m.id,'thread',thread_id,'parent',reply_to_message_id,'author',coalesce(b.name,'You'),'body',body,'created',created_at,'unknown',unknown_names,
+ 'agents',coalesce((SELECT json_agg(json_build_object('name',name,'title',coalesce(owner_title,title),'automatic',title,'custom',owner_title IS NOT NULL,'description',coalesce(owner_description,description),'archived',archived,'online',coalesce(online_until>now(),false),'busy',busy,'background',background) ORDER BY name) FROM bindings),'[]'),
+ 'messages',coalesce((SELECT json_agg(json_build_object('id',m.id,'thread',thread_id,'parent',reply_to_message_id,'author',coalesce(b.name,'You'),'body',body,'created',created_at,'unknown',unknown_names,'archived',archived_names,
  'empty',(cardinality(unknown_names)>0 OR coalesce((request->>'team')::boolean,false)) AND NOT EXISTS(SELECT 1 FROM deliveries WHERE message_id=m.id),
- 'deliveries',coalesce((SELECT json_agg(json_build_object('id',d.id,'attempt',d.attempt,'retryable',d.state='uncertain' AND d.expires_at>now(),'name',a.name,'state',d.state,'cancellable',d.state='pending' AND d.offered_at IS NULL AND d.expires_at>now()) ORDER BY a.name) FROM deliveries d JOIN bindings a ON a.id=d.binding_id WHERE d.message_id=m.id),'[]')) ORDER BY seq)
+ 'deliveries',coalesce((SELECT json_agg(json_build_object('id',d.id,'attempt',d.attempt,'retryable',NOT a.archived AND d.state='uncertain' AND d.expires_at>now(),'name',a.name,'state',d.state,'cancellable',d.state='pending' AND d.offered_at IS NULL AND d.expires_at>now()) ORDER BY a.name) FROM deliveries d JOIN bindings a ON a.id=d.binding_id WHERE d.message_id=m.id),'[]')) ORDER BY seq)
  FROM messages m LEFT JOIN bindings b ON b.id=m.author),'[]'))`
 
 func Register(ctx context.Context, e *echo.Echo, db *sql.DB, store *message.Store, token string) func() {

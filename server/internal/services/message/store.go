@@ -24,6 +24,7 @@ type Send struct {
 }
 
 type Receipt struct {
+	Archived     []string `json:"archived_names,omitempty"`
 	Blocked      []string `json:"blocked_names,omitempty"`
 	ID           string   `json:"message_id"`
 	Unknown      []string `json:"unknown_names"`
@@ -63,14 +64,17 @@ func (s *Store) Save(ctx context.Context, author AgentID, in Send) (Receipt, err
 		return Receipt{}, err
 	}
 	var same, empty bool
-	var unknown []byte
-	err = tx.QueryRowContext(ctx, `SELECT request=$2::jsonb AND author IS NOT DISTINCT FROM NULLIF($3,'')::uuid, to_json(unknown_names), NOT EXISTS(SELECT 1 FROM deliveries WHERE message_id=$1) FROM messages WHERE id=$1`, in.ID, req, author).Scan(&same, &unknown, &empty)
+	var unknown, archivedNames []byte
+	err = tx.QueryRowContext(ctx, `SELECT request=$2::jsonb AND author IS NOT DISTINCT FROM NULLIF($3,'')::uuid, to_json(unknown_names),to_json(archived_names), NOT EXISTS(SELECT 1 FROM deliveries WHERE message_id=$1) FROM messages WHERE id=$1`, in.ID, req, author).Scan(&same, &unknown, &archivedNames, &empty)
 	if err == nil {
 		if !same {
 			return Receipt{}, ErrConflict
 		}
 		r := Receipt{ID: in.ID}
 		if err = json.Unmarshal(unknown, &r.Unknown); err != nil {
+			return Receipt{}, err
+		}
+		if err = json.Unmarshal(archivedNames, &r.Archived); err != nil {
 			return Receipt{}, err
 		}
 		r.NoRecipients = empty && (in.Team || len(in.Names) > 0)
@@ -88,18 +92,21 @@ func (s *Store) Save(ctx context.Context, author AgentID, in Send) (Receipt, err
 		}
 	}
 	var directory []struct {
-		ID     AgentID
-		Name   string
-		Online bool
+		ID       AgentID
+		Name     string
+		Online   bool
+		Archived bool
 	}
-	if err = tx.SelectContext(ctx, &directory, "SELECT id,name,coalesce(online_until>$1,false) AS online FROM bindings", now); err != nil {
+	if err = tx.SelectContext(ctx, &directory, "SELECT id,name,coalesce(online_until>$1,false) AS online,archived FROM bindings ORDER BY id FOR SHARE", now); err != nil {
 		return Receipt{}, err
 	}
 	labels := map[AgentID]string{}
 	names := map[string]AgentID{}
+	archived := map[AgentID]bool{}
 	var online []AgentID
 	for _, b := range directory {
 		labels[b.ID] = b.Name
+		archived[b.ID] = b.Archived
 		names[b.Name] = b.ID
 		if b.Online {
 			online = append(online, b.ID)
@@ -117,7 +124,18 @@ func (s *Store) Save(ctx context.Context, author AgentID, in Send) (Receipt, err
 			names[a.Name] = a.ID
 		}
 	}
-	m.Personal, m.Unknown = Resolve(in.Names, names)
+	var rejected []string
+	var eligible []string
+	for _, name := range in.Names {
+		if archived[names[name]] {
+			if !slices.Contains(rejected, name) {
+				rejected = append(rejected, name)
+			}
+		} else {
+			eligible = append(eligible, name)
+		}
+	}
+	m.Personal, m.Unknown = Resolve(eligible, names)
 	var history []Message
 	if m.Thread != "" && !m.Team && len(in.Names) == 0 && author == "" {
 		var participants []AgentID
@@ -131,12 +149,13 @@ func (s *Store) Save(ctx context.Context, author AgentID, in Send) (Receipt, err
 	if err != nil {
 		return Receipt{}, err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO messages(id,channel_id,author,body,request,reply_to_message_id,thread_id,personal,unknown_names,created_at)
- VALUES($1,$2,NULLIF($3,'')::uuid,$4,$5,NULLIF($6,'')::uuid,NULLIF($7,'')::uuid,ARRAY(SELECT jsonb_array_elements_text($8)::uuid),ARRAY(SELECT jsonb_array_elements_text($9)),$10)`, m.ID, channel, author, in.Body, req, m.Parent, m.Thread, arrayJSON(m.Personal), arrayJSON(m.Unknown), now)
+	_, err = tx.ExecContext(ctx, `INSERT INTO messages(id,channel_id,author,body,request,reply_to_message_id,thread_id,personal,unknown_names,created_at,archived_names)
+ VALUES($1,$2,NULLIF($3,'')::uuid,$4,$5,NULLIF($6,'')::uuid,NULLIF($7,'')::uuid,ARRAY(SELECT jsonb_array_elements_text($8)::uuid),ARRAY(SELECT jsonb_array_elements_text($9)),$10,ARRAY(SELECT jsonb_array_elements_text($11)))`, m.ID, channel, author, in.Body, req, m.Parent, m.Thread, arrayJSON(m.Personal), arrayJSON(m.Unknown), now, arrayJSON(rejected))
 	if err != nil {
 		return Receipt{}, err
 	}
-	r := Receipt{ID: m.ID, Unknown: m.Unknown, NoRecipients: len(targets) == 0 && (in.Team || len(in.Names) > 0)}
+	targets = slices.DeleteFunc(targets, func(id AgentID) bool { return archived[id] })
+	r := Receipt{ID: m.ID, Archived: rejected, Unknown: m.Unknown, NoRecipients: len(targets) == 0 && (in.Team || len(in.Names) > 0)}
 	limited, err := s.limit.blocked(ctx, tx, channel, author, now)
 	if err != nil {
 		return Receipt{}, err
