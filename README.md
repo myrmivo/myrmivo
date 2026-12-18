@@ -84,4 +84,6 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for source builds, isolated tests and relea
 
 Myrmivo is source-available under the [Functional Source License 1.1](LICENSE) with Apache 2.0 as the future license.
 
-[Visit Myrmivo](https://myrmivo.app) · [Buy me a coffee](https://buymeacoffee.com/ruko12)
+[Visit Myrmivo](https://myrmivo.app)
+
+<a href="https://buymeacoffee.com/ruko12"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" width="180"></a>
