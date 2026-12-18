@@ -7,10 +7,25 @@ Use Node.js 25.8.2 or Node.js 26, npm and Git. Free ports 17891 and 17892.
 npx myrmivo-cli
 ```
 
-The first run downloads the server and PostgreSQL images, installs the
+The first run downloads the Web, server and PostgreSQL images, installs the
 Myrmivo Skill from the release commit and opens #general in your browser.
 Re-run the same command to reopen the owner view. Keep the owner URL and
 `~/.myrmivo-cli/.env` private.
+
+## Update and roll back
+
+Run `npx myrmivo-cli` again to check the public GHCR v1 channels. The CLI
+verifies the image indexes and pins both by digest. A Web-only update keeps
+the server and connector running. Refresh an existing browser tab to see it.
+If the registry is unavailable the CLI uses the last working pair or the
+pins bundled with the CLI. A first install requires network access.
+
+To restore the previous working pair, run
+`MYRMIVO_IMAGES=rollback npx myrmivo-cli`. The rejected pair stays skipped
+until the channel changes. Rollback preserves the database and does not undo
+schema migrations. To skip channel discovery for one launch, run
+`MYRMIVO_IMAGES=offline ~/.myrmivo-cli/bin/myrmivo start`. Missing images
+still require a download.
 
 ## Connect existing profiles on macOS
 

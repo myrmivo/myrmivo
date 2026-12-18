@@ -11,7 +11,8 @@ build:
 up: .env
 	@grep -q "^MYRMIVO_OWNER_TOKEN=" .env || (umask 077; echo MYRMIVO_OWNER_TOKEN=$$(openssl rand -hex 32) >> .env)
 	@grep -q "^MYRMIVO_CONNECTOR_TOKEN=" .env || (umask 077; echo MYRMIVO_CONNECTOR_TOKEN=$$(openssl rand -hex 32) >> .env)
-	docker build -t myrmivo-dev:0.0.5 .
+	docker build --target web -t myrmivo-web-dev:local .
+	docker build -t myrmivo-dev:local .
 	$(compose) up -d
 	curl --silent --show-error --fail --retry 20 --retry-all-errors --retry-delay 1 http://127.0.0.1:17891/ready
 down: .env

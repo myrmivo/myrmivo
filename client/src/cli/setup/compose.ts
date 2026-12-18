@@ -2,7 +2,15 @@ import { health } from '../../connector/server/health.js'
 import { checkMcpPort } from './port.js'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { closeSync, constants, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseEnv } from 'node:util'
@@ -10,6 +18,7 @@ import native from 'fs-native-extensions'
 import { installation } from '../../ipc/home.js'
 import { control } from '../../ipc/client.js'
 
+import { bundled, image, same, select, services, storage, type Images } from './images.js'
 import { pullApp } from './pull.js'
 import type { stage } from './versions.js'
 
@@ -34,7 +43,7 @@ function compose(home: string, cmd: string[], directory = join(home, 'current'))
     ...cmd,
   ]
   const env = { ...process.env, ...config }
-  if (cmd[0] === 'pull' && cmd[1] === 'app') {
+  if (cmd[0] === 'pull' && (cmd[1] === 'app' || cmd[1] === 'web')) {
     pullApp(home, env, args, readFileSync(join(directory, 'compose.yaml'), 'utf8'))
     return config
   }
@@ -54,7 +63,7 @@ function compose(home: string, cmd: string[], directory = join(home, 'current'))
   return config
 }
 
-async function exclusive(home: string, operation: () => void) {
+async function exclusive(home: string, operation: () => void | Promise<void>) {
   const fd = openSync(
     join(home, 'run/connector.lock'),
     constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW,
@@ -66,7 +75,7 @@ async function exclusive(home: string, operation: () => void) {
       if (Date.now() > end) throw Error('Connector still running, leaving Compose unchanged')
       await delay(250)
     }
-    operation()
+    await operation()
   } finally {
     closeSync(fd)
   }
@@ -75,10 +84,12 @@ async function exclusive(home: string, operation: () => void) {
 export async function managedStop() {
   const { home } = installation()
   if (!existsSync(join(home, 'current/compose.yaml'))) return
-  const status = await control('status')
-  if (status.state !== 'unreachable') await control('stop')
-  await exclusive(home, () => {
-    compose(home, ['stop'])
+  return updateLock(async () => {
+    const status = await control('status')
+    if (status.state !== 'unreachable') await control('stop')
+    await exclusive(home, () => {
+      compose(home, ['stop'])
+    })
   })
 }
 
@@ -89,7 +100,64 @@ function openChat(home: string) {
   execFileSync('open', ['http://127.0.0.1:17891/#' + token])
 }
 
-export async function managedStart(
+async function ready(token?: string) {
+  const origin = 'http://127.0.0.1:17891'
+  for (let i = 0; i < 60; i++) {
+    const backend = await health(token)
+    if (backend === 'installation_mismatch')
+      throw Error(
+        'Myrmivo backend belongs to a different installation or version. Check port 17891.',
+      )
+    if (backend === 'connected') {
+      try {
+        const response = await fetch(origin, {
+          signal: AbortSignal.timeout(1500),
+          redirect: 'error',
+        })
+        if (response.ok) {
+          const html = await response.text()
+          const js = html.match(/<script[^>]+src="(\/[a-zA-Z0-9_./-]+\.js)"/)?.[1]
+          const css = html.match(/<link[^>]+href="(\/[a-zA-Z0-9_./-]+\.css)"/)?.[1]
+          if (!js) throw Error('Missing Web entry point')
+          for (const asset of css ? [js, css] : [js]) {
+            const file = await fetch(origin + asset, {
+              signal: AbortSignal.timeout(2000),
+              redirect: 'error',
+            })
+            if (!file.ok || !(await file.arrayBuffer()).byteLength)
+              throw Error('Missing Web resource')
+          }
+          return
+        }
+      } catch {
+        /* Web may still be starting. */
+      }
+    }
+    await delay(250)
+  }
+  throw Error('Backend or Web failed to become ready')
+}
+
+export async function managedStart(...args: Parameters<typeof start>) {
+  return updateLock(() => start(...args))
+}
+
+async function updateLock<T>(operation: () => Promise<T>) {
+  const { home } = installation()
+  const fd = openSync(
+    join(home, 'run/update.lock'),
+    constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW,
+    0o600,
+  )
+  try {
+    if (!native.tryLock(fd)) throw Error('Another Myrmivo update is running')
+    return await operation()
+  } finally {
+    closeSync(fd)
+  }
+}
+
+async function start(
   release: ReturnType<typeof stage>,
   install: () => void,
   connect?: () => Promise<void>,
@@ -103,68 +171,119 @@ export async function managedStart(
   const upgrade = release.previous && release.previous !== release.version
   const manifest = readFileSync(join(release.target, 'compose.yaml'), 'utf8')
   const settings = compose(home, ['config', '--quiet'], release.target)
-  const dev = manifest.match(/image: (myrmivo-dev:[0-9.]+)\s/)
-  if (dev) {
-    execFileSync('docker', ['image', 'inspect', dev[1]], { stdio: 'ignore' })
-  } else {
-    compose(home, ['pull', 'app'], release.target)
+  const dev = manifest.match(/image: (myrmivo-dev:local)\s/)
+
+  const store = storage(home)
+  const prior = dev ? undefined : store.read()
+  const mode = process.env.MYRMIVO_IMAGES ?? 'auto'
+  const base = dev ? undefined : bundled(manifest)
+  let next = base && (await select(prior, base, mode))
+  function prepare(pair: Images) {
+    const dir = join(home, 'run/images')
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    let content = manifest
+    for (const service of services)
+      content = content.replace(image(service, base![service]), image(service, pair[service]))
+    writeFileSync(join(dir, 'compose.yaml'), content, { mode: 0o600 })
+    for (const service of services) {
+      try {
+        execFileSync('docker', ['image', 'inspect', image(service, pair[service])], {
+          stdio: 'ignore',
+        })
+      } catch {
+        compose(home, ['pull', service], dir)
+      }
+    }
+    return dir
   }
-  if (
+  let directory = release.target
+  if (dev) {
+    if (!manifest.includes('    image: myrmivo-web-dev:local\n'))
+      throw Error('Missing development Web image')
+    execFileSync('docker', ['image', 'inspect', dev[1], 'myrmivo-web-dev:local'], {
+      stdio: 'ignore',
+    })
+  } else if (next) {
+    try {
+      directory = prepare(next)
+    } catch (error) {
+      const fallback = prior?.current ?? base!
+      if (mode !== 'auto' || same(next, fallback)) throw error
+      console.error('Download failed. Keeping pinned Myrmivo images.')
+      next = fallback
+      directory = prepare(next)
+    }
+  }
+  const live =
     running &&
     !upgrade &&
     !reconnect &&
     status.state === 'ready' &&
     'backend' in status &&
-    status.backend === 'connected' &&
+    status.backend !== 'installation_mismatch' &&
     (await health(settings.MYRMIVO_CONNECTOR_TOKEN)) === 'connected'
-  ) {
+  if (!live && running) await control('stop', undefined, release.previous)
+  const up = (dir: string) => compose(home, ['up', '-d', '--wait'], dir)
+  async function apply() {
     release.activate()
-    release.prune()
-    openChat(home)
-    return status
-  }
-  if (running) await control('stop', undefined, release.previous)
-  let config: Record<string, string | undefined> = {}
-  await exclusive(home, () => {
-    release.activate()
-    install()
+    if (!live) install()
     try {
-      config = compose(home, ['up', '-d', '--wait'])
+      up(directory)
+      await ready(settings.MYRMIVO_CONNECTOR_TOKEN)
     } catch (error) {
-      compose(home, ['logs', '--since', '1m', '--tail', '5', 'app'])
-      throw error
-    }
-  })
-  for (let i = 0; i < 60; i++) {
-    const backend = await health(config.MYRMIVO_CONNECTOR_TOKEN)
-    if (backend === 'installation_mismatch')
-      throw Error(
-        'Myrmivo backend belongs to a different installation or version. Check port 17891.',
-      )
-    if (backend === 'connected') {
-      // If an additional profile conflicts, restore service for existing profiles.
-      let setupError: unknown
-      try {
-        await connect?.()
-      } catch (error) {
-        setupError = error
+      const fallback = prior?.current ?? base
+      if (next && fallback && !same(next, fallback)) {
+        console.error('Update failed. Restoring previous Myrmivo images.')
+        up(prepare(fallback))
+        await ready(settings.MYRMIVO_CONNECTOR_TOKEN)
+        store.save({ ...prior, current: fallback, rejected: next })
+        return
+      } else {
+        compose(home, ['logs', '--since', '1m', '--tail', '5', 'app'])
+        throw error
       }
-      process.env.MYRMIVO_CONNECTOR_TOKEN = config.MYRMIVO_CONNECTOR_TOKEN
-      const result = await control('start', join(home, 'current/connector.mjs'))
-      if (
-        result.state !== 'ready' ||
-        !('backend' in result) ||
-        result.backend !== 'connected' ||
-        result.version !== release.version
-      )
-        throw Error('Selected connector failed to connect')
-      if (setupError) throw setupError
-      release.prune()
-      openChat(home)
-      return result
     }
-    await delay(250)
+    if (next && !same(next, prior?.current))
+      store.save({
+        current: next,
+        previous: prior?.current,
+        rejected: mode === 'rollback' ? prior?.current : undefined,
+      })
   }
-  compose(home, ['logs', '--since', '1m', '--tail', '5', 'app'])
-  throw Error('Backend failed to become ready')
+  if (live) await apply()
+  else await exclusive(home, apply)
+  if (live) {
+    // The connector probes every three seconds. Let it observe a server
+    // replacement before reporting success or restarting a healthy process.
+    for (let i = 0; i < 24; i++) {
+      const current = await control('status')
+      if (current.state === 'ready' && 'backend' in current && current.backend === 'connected') {
+        release.prune()
+        openChat(home)
+        return current
+      }
+      await delay(250)
+    }
+    throw Error('Connector did not reconnect after the image update')
+  }
+  // If an additional profile conflicts, restore service for existing profiles.
+  let setupError: unknown
+  try {
+    await connect?.()
+  } catch (error) {
+    setupError = error
+  }
+  process.env.MYRMIVO_CONNECTOR_TOKEN = settings.MYRMIVO_CONNECTOR_TOKEN
+  const result = await control('start', join(home, 'current/connector.mjs'))
+  if (
+    result.state !== 'ready' ||
+    !('backend' in result) ||
+    result.backend !== 'connected' ||
+    result.version !== release.version
+  )
+    throw Error('Selected connector failed to connect')
+  if (setupError) throw setupError
+  release.prune()
+  openChat(home)
+  return result
 }

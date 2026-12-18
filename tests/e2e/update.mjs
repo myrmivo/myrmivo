@@ -34,10 +34,7 @@ const prior = build('0.0.9'),
   next = build('0.1.0'),
   bad = build('0.1.1')
 const invalid = bad.replace('dist/cli.mjs', 'compose.yaml')
-writeFileSync(
-  invalid,
-  read(invalid).replace('myrmivo-dev:' + sourceVersion, 'myrmivo-dev:0.0.999999'),
-)
+writeFileSync(invalid, read(invalid).replace('myrmivo-web-dev:local', 'myrmivo-web-dev:missing'))
 function run(file, ...args) {
   return JSON.parse(
     execFileSync(process.execPath, [file, ...args], { env, encoding: 'utf8', stdio: 'pipe' }),
@@ -64,7 +61,7 @@ const sql = (q) =>
 try {
   const old = run(prior)
   assert.equal(old.version, '0.0.9')
-  assert.throws(() => run(bad), /image inspect/)
+  assert.throws(() => run(bad), /Missing development Web image/)
   assert.equal(run(prior, 'status').pid, old.pid)
   const settings = read(home + '/.env')
   sql(

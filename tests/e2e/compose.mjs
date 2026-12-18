@@ -1,3 +1,4 @@
+import { bundled } from '../../client/src/cli/setup/images.ts'
 import { scenarios } from './scenarios.mjs'
 import { promisify } from 'node:util'
 import { execFile, execFileSync } from 'node:child_process'
@@ -20,14 +21,8 @@ execFileSync('tar', ['xf', process.argv[2], '-C', home])
 if (release) {
   const pkg = JSON.parse(readFileSync(home + '/package/package.json', 'utf8'))
   assert.match(pkg.myrmivo.ref, /^[0-9a-f]{40}$/)
-  assert.ok(
-    readFileSync(home + '/package/compose.yaml', 'utf8').includes(
-      'ghcr.io/myrmivo/myrmivo:' +
-        pkg.version +
-        '@' +
-        readFileSync('client/image.digest', 'utf8').trim(),
-    ),
-  )
+  bundled(readFileSync(home + '/package/compose.yaml', 'utf8'))
+  env.MYRMIVO_IMAGES = 'bundled'
 }
 // Allow the HTTP pool to observe closed connections while Compose restarts.
 const exec = promisify(execFile)

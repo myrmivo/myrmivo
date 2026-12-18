@@ -23,6 +23,7 @@ jobs:
         working-directory: server
       - run: make integration
       - run: make up
+      - run: node tests/e2e/images.mjs
       - run: curl --fail --retry 20 --retry-connrefused http://127.0.0.1:17891/ready
       - run: node --env-file=.env tests/e2e/transport.mjs
       - run: node --env-file=.env tests/e2e/retry.mjs

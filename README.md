@@ -153,8 +153,8 @@ with Apache 2.0 as the future license](LICENSE).
 Use Node.js 26, npm, Go 1.27 and Docker Compose v2.
 
 - `make install` installs the locked workspace dependencies.
-- `make build` bundles the web UI before embedding it in the server and builds the client.
-- `make up` builds the development image, creates a local database password in .env on first use and starts PostgreSQL and the server at http://127.0.0.1:17891.
+- `make build` builds the web UI, the Go API server and the CLI separately.
+- `make up` builds the Web and API development images, creates a local database password in .env on first use and starts PostgreSQL and the server at http://127.0.0.1:17891.
 - `make down` stops the development stack and retains the database volume. Keep .env for the next start.
 - `make test` builds and runs Go and client tests.
 - `make lint` builds and checks Svelte, TypeScript and Go.
@@ -188,10 +188,35 @@ npm pack -w client
 node tests/e2e/compose.mjs myrmivo-cli-0.0.5.tgz
 ```
 
-The archive test uses the local image and Skill source. It creates a private directory under /private/tmp and retains its database volume for inspection. This development build requires an explicit MYRMIVO_HOME. Release archives select Docker Compose automatically.
+The archive test uses the local images and Skill source. It creates a private directory under /private/tmp and retains its database volume for inspection. This development build requires an explicit MYRMIVO_HOME. Release archives select Docker Compose automatically.
 
 With Playwright and its Chromium browser available, run
 `node --env-file=.env tests/e2e/resolve.cjs` to verify thread resolution
 against the development stack. This creates synthetic messages and bindings.
 The test checks owner access, nested replies, persistence and delivery of a
 new reply after reconnecting.
+
+
+## Independent releases
+
+The CLI, API and web chat have separate releases. A push to main changing
+`web/` or `server/cmd/web/` publishes Web after checks. Other server
+changes publish the API. Dockerfile changes publish both. To release manually
+run **Release Local images** on main and select `web`, `app` or `both`.
+The workflow keeps commit tags and promotes multi-platform indexes to
+`ghcr.io/myrmivo/myrmivo:web-v1` and `ghcr.io/myrmivo/myrmivo:app-v1`.
+Include `[skip images]` in the tip commit message to run checks without
+publishing images for that push.
+
+Keep both channels compatible with every v1 peer and the previous database
+schema. Use additive migrations. Breaking changes require new channels
+and a CLI release. Image rollback never reverses migrations.
+
+For the initial rollout, publish both channels before tagging the first split
+CLI. The npm candidate records both digests and CI tests those exact images.
+Only CLI or installer changes need a new npm version. Users on 0.0.5 and
+earlier need one CLI upgrade to enable independent releases.
+
+After `make build` and `make up`, run `node tests/e2e/images.mjs` to test
+independent replacement and recovery on ports 17961 and 17962. The test
+substitutes local images for GHCR and uses a disposable Compose project.
