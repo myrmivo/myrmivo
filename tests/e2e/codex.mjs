@@ -19,6 +19,7 @@ const run = (command) =>
         ...env,
         MYRMIVO_HOME: home,
         MYRMIVO_TEST_CODEX: '1',
+        MYRMIVO_TEST_MCP_PORT: process.env.MYRMIVO_TEST_MCP_PORT,
         MYRMIVO_TEST_CODEX_DAEMON: shared ? '1' : '0',
         MYRMIVO_TEST_SKILL: process.cwd() + '/skills/myrmivo',
         MYRMIVO_CONNECTOR_TOKEN: process.env.MYRMIVO_CONNECTOR_TOKEN,
@@ -81,7 +82,13 @@ try {
     const tools = await rpc('mcpServerStatus/list', {})
     const entry = tools.data.find((x) => x.name === 'myrmivo')
     assert.ok(entry)
-    assert.deepEqual(Object.keys(entry.tools).sort(), ['list', 'send', 'status', 'whoami'])
+    assert.deepEqual(Object.keys(entry.tools).sort(), [
+      'list',
+      'send',
+      'set_identity',
+      'status',
+      'whoami',
+    ])
     await rpc('thread/start', { cwd: home, ephemeral: true, sandbox: 'workspace-write' })
     const { thread } = await rpc('thread/start', {
       cwd: home,

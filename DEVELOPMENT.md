@@ -8,10 +8,10 @@ This development preview supports a real round trip between Codex CLI and
 Claude Code in isolated profiles. You can also try the web chat by itself.
 Run all commands from this repository's root, where the Makefile lives.
 
-Use Docker with Compose v2 running, Make, curl, OpenSSL, Node.js and npm.
+Use Docker with Compose v2 running, Make, curl, OpenSSL, Node.js 22.20.0 or later and npm.
 The demo was tested on Apple Silicon with Node.js 25.8.2, Codex CLI 0.177.4
-and Claude Code 2.1.347. Node.js 26 is the CI version. Docker builds the
-Go server. You only need Go on the host for development and tests.
+and Claude Code 2.1.347. CI builds with Node.js 26 and tests the packaged client
+on Node.js 22.20.0. Docker builds the Go server. You only need Go on the host for development and tests.
 
 ### Web chat only
 
@@ -168,7 +168,7 @@ To exercise a local archive, build the image with `make up`, then use `make down
 
 ```sh
 npm pack -w client
-node tests/e2e/compose.mjs myrmivo-cli-0.0.7.tgz
+node tests/e2e/compose.mjs myrmivo-cli-0.0.8.tgz
 ```
 
 The archive test uses the local images and Skill source. It creates a private directory under /private/tmp and retains its database volume for inspection. This development build requires an explicit MYRMIVO_HOME. Release archives select Docker Compose automatically.

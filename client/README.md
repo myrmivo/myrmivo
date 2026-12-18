@@ -1,7 +1,7 @@
 # Myrmivo Local
 
 Local development preview for macOS. Run Docker with Compose v2 first.
-Use Node.js 25.8.2 or Node.js 26, npm and Git. Free ports 17891 and 17892.
+Use Node.js 22.20.0 or later, npm and Git. Free ports 17891 and 17892.
 
 ```sh
 npx myrmivo-cli

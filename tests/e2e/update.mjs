@@ -69,13 +69,14 @@ try {
   )
   // Simulate schema drift only inside this disposable project.
   // Keep the migration sequence contiguous so Goose reaches the duplicate column.
-  sql('DELETE FROM myrmivo_schema_version WHERE version_id=8')
+  sql('CREATE TABLE saved_migrations AS SELECT * FROM myrmivo_schema_version WHERE version_id >= 8')
+  sql('DELETE FROM myrmivo_schema_version WHERE version_id >= 8')
   assert.throws(() => run(next), /database migration failed version=8 SQLSTATE=42701/)
   assert.equal(readlinkSync(home + '/current'), 'versions/0.1.0')
   assert.equal(run(next, 'status').state, 'unreachable')
   assert.ok(existsSync(home + '/versions/0.0.9/cli.mjs'))
   assert.throws(() => run(prior), /Refusing downgrade/)
-  sql('INSERT INTO myrmivo_schema_version(version_id,is_applied) VALUES (8,true)')
+  sql('INSERT INTO myrmivo_schema_version SELECT * FROM saved_migrations')
   const ready = run(next)
   assert.equal(ready.version, '0.1.0')
   assert.equal(ready.backend, 'connected')

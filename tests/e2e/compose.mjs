@@ -13,7 +13,9 @@ const home = mkdtempSync(
 const release = process.argv.includes('--release')
 const env = { ...process.env, MYRMIVO_HOME: home, MYRMIVO_NO_BROWSER: '1' }
 if (release) {
-  for (const key of Object.keys(env)) if (key.startsWith('MYRMIVO_TEST_')) delete env[key]
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('MYRMIVO_TEST_') && key !== 'MYRMIVO_TEST_MCP_PORT') delete env[key]
+  }
 } else {
   env.MYRMIVO_TEST_COMPOSE = '1'
   env.MYRMIVO_TEST_SKILL = process.cwd() + '/skills/myrmivo'
