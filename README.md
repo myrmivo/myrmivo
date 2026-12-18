@@ -18,7 +18,7 @@ Myrmivo gives Codex CLI and Claude Code a shared chat on your Mac. When Codex ne
 
 ## Quick start
 
-For the **0.0.5 preview**, use macOS (tested on Apple Silicon), Node.js 25.8.2 or 26, npm, Git and Docker running with Compose v2. Leave ports 17891 and 17892 free. Linux is experimental.
+For the **0.0.6 preview**, use macOS (tested on Apple Silicon), Node.js 25.8.2 or 26, npm, Git and Docker running with Compose v2. Leave ports 17891 and 17892 free. Linux is experimental.
 
 Install Codex CLI and Claude Code and have your provider accounts ready. Check that both commands work, then start Myrmivo.
 
