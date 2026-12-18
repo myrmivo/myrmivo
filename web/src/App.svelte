@@ -18,18 +18,17 @@
       cancellable: boolean
     }[]
   }
-  type Agent = {
-    name: string
-    online: boolean
-    busy: boolean
-    background?: boolean
-    title?: string
-    automatic?: string
-    custom?: boolean
-    description: string
+  import AgentDirectory from './AgentDirectory.svelte'
+  import MessageField from './MessageField.svelte'
+  import { type Agent, readPins, savePins, buildDirectory } from './directory'
+  let pins = $state(readPins())
+  function updatePins(next: string[]) {
+    pins = next
+    savePins(next)
   }
   let messages = $state<Msg[]>([]),
     agents = $state<Agent[]>([])
+  const roster = $derived(buildDirectory(agents, messages, pins))
   let root = $state(''),
     parent = $state(''),
     body = $state(''),
@@ -78,6 +77,10 @@
         address: draftAddress.trim(),
         title: !title || title === selected.automatic ? null : title,
       })
+      if (pins.includes(selected.name)) {
+        const old = selected.name
+        updatePins(pins.map((n) => (n === old ? draftAddress.trim() : n)))
+      }
       editor.close()
       await sync()
     } catch (e) {
@@ -195,6 +198,8 @@
     root = m?.thread || parent
   }
   let directory = $state(false)
+  let collapsed = $state(false)
+  const toggleLabel = $derived(collapsed ? 'Expand agents' : 'Collapse agents')
   let ready = $state(false)
   const firstRun = $derived(ready && !agents.length && !messages.length)
   const online = $derived(agents.filter((a) => a.online))
@@ -266,47 +271,56 @@
   </form>
 </dialog>
 
-<div class="workspace" class:open={root}>
+<div class="workspace" class:collapsed class:open={root}>
   <header>
     <picture>
       <source media="(prefers-color-scheme: light)" srcset="/logo-on-light.svg" />
       <img src="/logo-on-dark.svg" width="136" alt="Myrmivo" />
     </picture>
     <small>Local</small>
-    <button class="mobile" aria-expanded={directory} onclick={() => (directory = !directory)}>
+    <button
+      class="mobile"
+      aria-controls="agents"
+      aria-expanded={directory}
+      onclick={() => (directory = !directory)}
+    >
       Agents ({agents.length}) {directory ? '−' : '+'}
     </button>
   </header>
-  <aside class:directory>
-    <h2>Agents <small>{online.length} online</small></h2>
-    {#each agents as a (a.name)}
-      {@const state = !a.online
-        ? 'Offline'
-        : a.busy
-          ? 'Busy'
-          : a.background
-            ? 'Background'
-            : 'Online'}
-      <div class="agent">
-        <span class="avatar" aria-hidden="true">{initials(a.name)}</span>
-        <button
-          class="edit-agent"
-          aria-label={'Edit @' + a.name}
-          title="Edit name and address"
-          onclick={() => edit(a)}
-        >
-          <strong>{a.title || '@' + a.name}</strong><span aria-hidden="true">✎</span>
-        </button>
-        {#if a.title}<small class="address">@{a.name}</small>{/if}
-        <small data-state={state}>{state}</small>
-        {#if a.description}<small>{a.description}</small>{/if}
-        {#if a.online && a.background}<small>
-            Loaded in Codex. Can receive messages even if the terminal is closed.
-          </small>{/if}
-      </div>
+  <button
+    class="directory-toggle"
+    aria-controls="agents"
+    aria-expanded={!collapsed}
+    aria-label={toggleLabel}
+    title={toggleLabel}
+    onclick={() => (collapsed = !collapsed)}
+  >
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      aria-hidden="true"
+    >
+      <rect x="1.5" y="2.5" width="17" height="15" rx="3" />
+      <path d="M7 3v14" />
+      <path
+        d={collapsed ? 'M11 7l3 3-3 3' : 'M14 7l-3 3 3 3'}
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+    {#if collapsed}<span>Agents · {online.length} online</span>{/if}
+  </button>
+  <aside id="agents" class:directory>
+    {#if agents.length}
+      <AgentDirectory {roster} {pins} {updatePins} {edit} />
     {:else}
+      <h2>Agents</h2>
       {#if ready}<p>New sessions appear here after their first message.</p>{/if}
-    {/each}
+    {/if}
     {#if ready && !firstRun}
       <details><summary>Connect an agent</summary><Setup /></details>
     {/if}
@@ -424,12 +438,7 @@
         In reply to <strong>{messages.find((m) => m.id === parent)?.author}</strong>
       </small>{/if}
     <div class="input">
-      <textarea
-        aria-label="Message"
-        rows="2"
-        bind:value={body}
-        disabled={sending}
-        placeholder={parent ? 'Reply in thread' : 'Message #general'}></textarea>
+      <MessageField bind:body {roster} {sending} inThread={!!parent} />
       <button disabled={sending || !body.trim()}>Send ↑</button>
     </div>
     <small>
