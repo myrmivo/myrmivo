@@ -569,3 +569,49 @@ aside.directory {
     writing-mode: vertical-rl;
   }
 }
+
+.mention {
+  color: light-dark(#075985, #a5deff);
+  background: light-dark(#dff1ff, #153d56);
+  border-radius: 4px;
+  padding: 1px 3px;
+  font-weight: 600;
+  box-decoration-break: clone;
+}
+.activity h1 {
+  margin: 20px 0 12px;
+}
+.result {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+.result.current {
+  box-shadow: -3px 0 var(--orange);
+  padding-left: 12px;
+}
+.result details {
+  margin: 6px 0;
+}
+.context {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.preview {
+  display: block;
+  text-align: left;
+  width: 100%;
+  color: var(--text);
+  font: inherit;
+}
+.preview small {
+  color: var(--accent);
+  font-weight: bold;
+}
+.preview > span {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}

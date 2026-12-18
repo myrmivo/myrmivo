@@ -10,8 +10,8 @@ export type Agent = {
   description: string
 }
 const namesOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
-const key = 'myrmivo.pinnedAgents'
-export function readPins(): string[] {
+type DirectoryKey = 'myrmivo.pinnedAgents' | 'myrmivo.collapsedProjects'
+export function readNames(key: DirectoryKey): string[] {
   try {
     const names = JSON.parse(localStorage.getItem(key) ?? '[]')
     if (Array.isArray(names)) return names.filter((n) => typeof n === 'string')
@@ -20,7 +20,7 @@ export function readPins(): string[] {
   }
   return []
 }
-export function savePins(names: string[]) {
+export function saveNames(key: DirectoryKey, names: string[]) {
   try {
     localStorage.setItem(key, JSON.stringify(names))
   } catch {

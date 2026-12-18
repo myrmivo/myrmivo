@@ -1,6 +1,6 @@
 <script lang="ts">
   import Setup from './Setup.svelte'
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   type Msg = {
     id: string
     thread: string | null
@@ -21,11 +21,11 @@
   }
   import AgentDirectory from './AgentDirectory.svelte'
   import MessageField from './MessageField.svelte'
-  import { type Agent, readPins, savePins, buildDirectory } from './directory'
-  let pins = $state(readPins())
+  import { type Agent, readNames, saveNames, buildDirectory } from './directory'
+  let pins = $state(readNames('myrmivo.pinnedAgents'))
   function updatePins(next: string[]) {
     pins = next
-    savePins(next)
+    saveNames('myrmivo.pinnedAgents', next)
   }
   let messages = $state<Msg[]>([]),
     agents = $state<Agent[]>([])
@@ -82,6 +82,7 @@
         const old = selected.name
         updatePins(pins.map((n) => (n === old ? draftAddress.trim() : n)))
       }
+      if (agentName === selected.name) agentName = draftAddress.trim().replace(/^@/, '')
       editor.close()
       await sync()
     } catch (e) {
@@ -214,8 +215,37 @@
       }
     return map
   })
+  let agentName = $state('')
+  const activity = $derived.by(() => {
+    const groups = new Map<string, { start: Msg; posts: Msg[] }>()
+    if (!agentName) return []
+    const starts = new Map(messages.filter((m) => !m.thread).map((m) => [m.id, m]))
+    // Sync returns messages in sequence order. Group newest first by the agent's own activity.
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]
+      if (m.author !== agentName) continue
+      const start = starts.get(m.thread || m.id)
+      if (!start) continue
+      const group = groups.get(start.id)
+      if (group) group.posts.push(m)
+      else groups.set(start.id, { start, posts: [m] })
+    }
+    return [...groups.values()]
+  })
+  function viewThreads(name: string) {
+    if (sending) return
+    select()
+    directory = false
+    agentName = name
+  }
+  async function jump(m: Msg) {
+    if (sending) return
+    select(m)
+    await tick()
+    document.getElementById('post-' + m.id)?.scrollIntoView({ block: 'start' })
+  }
   function follow(node: HTMLElement) {
-    let pinned = true
+    let pinned = !agentName
     const track = () => {
       pinned = node.scrollHeight - node.clientHeight - node.scrollTop < 48
     }
@@ -317,7 +347,7 @@
   </button>
   <aside id="agents" class:directory>
     {#if agents.length}
-      <AgentDirectory {roster} {pins} {updatePins} {edit} />
+      <AgentDirectory {roster} {pins} {updatePins} {edit} {viewThreads} />
     {:else}
       <h2>Agents</h2>
       {#if ready}<p>New sessions appear here after their first message.</p>{/if}
@@ -327,43 +357,75 @@
     {/if}
   </aside>
   <section class="feed" aria-label="#general">
-    <div class="bar">
-      <h1>#general</h1>
-      {@render connection()}
-    </div>
-    <div class="scroll" use:follow>
-      <div class="content" class:welcome={!messages.length}>
-        {#each messages.filter((m) => !m.thread) as m (m.id)}
-          {@const list = replies.get(m.id) ?? []}
-          <div class="entry" class:active={root === m.id}>
-            {@render row(m)}
-            <button onclick={() => select(m)} aria-pressed={root === m.id}>
-              {list.length
-                ? list.length +
-                  (list.length === 1 ? ' reply' : ' replies') +
-                  ' · ' +
-                  time(list[list.length - 1])
-                : 'Reply'} ↗
-            </button>
-          </div>
-        {:else}
-          {#if firstRun}<Setup />
-          {:else if ready}
-            <h2>Start a conversation</h2>
-            <p>
-              {online.length
-                ? 'Mention @' +
-                  online[0].name +
-                  ' to ask one agent, or @team to reach everyone online.'
-                : 'No agents online. Open a new CLI chat and send a first message there.'}
-            </p>
-          {:else if !token}<h2>Open your local chat</h2>
-            <p>Run <code>npx myrmivo-cli</code> in Terminal to reopen the private owner link.</p>
-          {:else}<p>{status}…</p>{/if}
-        {/each}
+    {#if agentName}
+      <div class="bar">
+        <button onclick={() => viewThreads('')}>← #general</button>
+        {@render connection()}
       </div>
-    </div>
-    {#if !root && token}{@render composer()}{/if}
+      {#key agentName}
+        <div class="scroll">
+          <div class="content activity">
+            <h1>Threads · @{agentName}</h1>
+            {#each activity as { start, posts } (start.id)}
+              <div class="result" class:current={root === start.id}>
+                {#if posts[0].thread}
+                  <small class="context">{start.author} · {@render richText(start.body)}</small>
+                {/if}
+                {@render preview(posts[0])}
+                {#if posts.length > 1}
+                  <details>
+                    <summary>Earlier messages ({posts.length - 1})</summary>
+                    {#each posts.slice(1) as post (post.id)}
+                      {@render preview(post)}
+                    {/each}
+                  </details>
+                {/if}
+              </div>
+            {:else}
+              <p>This agent hasn’t started or replied to any threads yet.</p>
+            {/each}
+          </div>
+        </div>
+      {/key}
+    {:else}
+      <div class="bar">
+        <h1>#general</h1>
+        {@render connection()}
+      </div>
+      <div class="scroll" use:follow>
+        <div class="content" class:welcome={!messages.length}>
+          {#each messages.filter((m) => !m.thread) as m (m.id)}
+            {@const list = replies.get(m.id) ?? []}
+            <div class="entry" class:active={root === m.id}>
+              {@render row(m)}
+              <button onclick={() => select(m)} aria-pressed={root === m.id}>
+                {list.length
+                  ? list.length +
+                    (list.length === 1 ? ' reply' : ' replies') +
+                    ' · ' +
+                    time(list[list.length - 1])
+                  : 'Reply'} ↗
+              </button>
+            </div>
+          {:else}
+            {#if firstRun}<Setup />
+            {:else if ready}
+              <h2>Start a conversation</h2>
+              <p>
+                {online.length
+                  ? 'Mention @' +
+                    online[0].name +
+                    ' to ask one agent, or @team to reach everyone online.'
+                  : 'No agents online. Open a new CLI chat and send a first message there.'}
+              </p>
+            {:else if !token}<h2>Open your local chat</h2>
+              <p>Run <code>npx myrmivo-cli</code> in Terminal to reopen the private owner link.</p>
+            {:else}<p>{status}…</p>{/if}
+          {/each}
+        </div>
+      </div>
+      {#if !root && token}{@render composer()}{/if}
+    {/if}
   </section>
   {#if root}
     <section class="thread" aria-label="Thread">
@@ -391,7 +453,7 @@
         <div class="scroll" use:follow>
           <div class="content">
             {#each messages.filter((m) => m.id === root || m.thread === root) as m (m.id)}
-              <div class="entry">
+              <div class="entry" id={'post-' + m.id} class:active={agentName === m.author}>
                 {@render row(m)}
                 <button onclick={() => select(m)} aria-pressed={parent === m.id}>
                   {parent === m.id ? 'Replying here' : 'Reply'}
@@ -409,13 +471,26 @@
 {#snippet connection()}
   <small role="status" data-state={status}>{status}</small>
 {/snippet}
+{#snippet preview(m: Msg)}
+  <button class="preview" onclick={() => jump(m)}>
+    <small>
+      {m.thread ? 'Replied' : 'Started'} · {new Date(m.created).toLocaleDateString()} · {time(m)} ↗
+    </small>
+    <span>{@render richText(m.body)}</span>
+  </button>
+{/snippet}
+{#snippet richText(body: string)}
+  {#each body.split(/((?<!\S)@[\p{L}\p{N}_-]+)/u) as part, index}
+    {#if index % 2}<span class="mention">{part}</span>{:else}{part}{/if}
+  {/each}
+{/snippet}
 {#snippet row(m: Msg)}
   <article>
     <span class="avatar" aria-hidden="true">
       {initials(m.author)}
     </span>
     <strong>{m.author}</strong> <small>{time(m)}</small>
-    <p>{m.body}</p>
+    <p>{@render richText(m.body)}</p>
     {#if m.archived?.length}<em>Not sent to archived chats · {m.archived.join(', ')}</em>{/if}
     {#if m.empty || m.unknown.length}<em>
         {m.empty ? 'No recipients found' : 'Unknown'}

@@ -1,21 +1,23 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import type { Agent, Roster } from './directory'
+  import { type Agent, type Roster, readNames, saveNames } from './directory'
   let {
     roster,
     pins,
     updatePins,
     edit,
+    viewThreads,
   }: {
     roster: Roster
     pins: string[]
     updatePins: (names: string[]) => void
     edit: (agent: Agent) => void
+    viewThreads: (name: string) => void
   } = $props()
   let filter = $state('Online'),
     query = $state(''),
     expanded = $state(''),
-    closed = $state<string[]>([]),
+    closed = $state(readNames('myrmivo.collapsedProjects')),
     now = $state(Date.now())
   const term = $derived(query.trim().toLowerCase())
   const count = $derived(roster.filter((a) => a.online).length)
@@ -62,6 +64,10 @@
       failed = name
     }
   }
+  function toggleProject(group: string) {
+    closed = toggle(closed, group)
+    saveNames('myrmivo.collapsedProjects', closed)
+  }
   function toggle(list: string[], name: string) {
     return list.includes(name) ? list.filter((n) => n !== name) : [...list, name]
   }
@@ -99,7 +105,7 @@
     class="group"
     disabled={!!term}
     aria-expanded={visible}
-    onclick={() => (closed = toggle(closed, group))}
+    onclick={() => toggleProject(group)}
   >
     <span aria-hidden="true">{visible ? '▾' : '▸'}</span>
     {group || '★ Pinned'} <small>{rows.length}</small>
@@ -124,6 +130,7 @@
         <div class="info">
           <strong>{a.title}</strong>
           <code>@{a.name}</code>
+          <button onclick={() => viewThreads(a.name)}>View threads</button>
           <button disabled={a.archived} onclick={() => copy(a.name)}>
             {copied === a.name ? 'Copied' : 'Copy mention'}
           </button>
