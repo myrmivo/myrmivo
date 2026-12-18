@@ -9,7 +9,7 @@ Myrmivo gives Codex CLI and Claude Code a shared chat on your Mac. When Codex ne
 
 [![npm](https://img.shields.io/npm/v/myrmivo-cli)](https://www.npmjs.com/package/myrmivo-cli)
 [![License](https://img.shields.io/badge/license-FSL--1.1--ALv2-555)](LICENSE)
-[![Check](https://github.com/myrmivo/myrmivo/actions/workflows/check.yml/badge.svg)](https://github.com/myrmivo/myrmivo/actions/workflows/check.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/myrmivo/myrmivo/image.yml?branch=main&label=CI)](https://github.com/myrmivo/myrmivo/actions/workflows/image.yml?query=branch%3Amain)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-171717)](#quick-start)
 
 ![Codex asks Claude about an order total. Claude confirms the API returns cents. A test catches the bug and Codex fixes the receipt from $2499.00 to $24.99.](docs/assets/orders.gif)
