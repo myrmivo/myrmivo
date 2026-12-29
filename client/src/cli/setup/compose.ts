@@ -19,6 +19,7 @@ import { installation } from '../../ipc/home.js'
 import { control } from '../../ipc/client.js'
 
 import { bundled, image, same, select, services, storage, type Images } from './images.js'
+import { checkDocker, dockerError, readinessError } from './docker.js'
 import { pullApp } from './pull.js'
 import type { stage } from './versions.js'
 
@@ -45,12 +46,12 @@ function compose(home: string, cmd: string[], directory = join(home, 'current'))
   const env = { ...process.env, ...config }
   if (cmd[0] === 'pull' && (cmd[1] === 'app' || cmd[1] === 'web')) {
     pullApp(home, env, args, readFileSync(join(directory, 'compose.yaml'), 'utf8'))
-    return config
+    return { config, stdout: '' }
   }
   const output = spawnSync('docker', args, {
     cwd: home,
     env,
-    stdio: cmd[0] === 'logs' ? 'pipe' : ['ignore', 'ignore', 'inherit'],
+    stdio: cmd[0] === 'logs' || cmd[0] === 'ps' ? 'pipe' : ['ignore', 'ignore', 'pipe'],
     encoding: 'utf8',
     timeout: 120000,
   })
@@ -59,8 +60,9 @@ function compose(home: string, cmd: string[], directory = join(home, 'current'))
       /database migration failed(?: version=\d+)?(?: SQLSTATE=[A-Z0-9]{5})?(?: duplicate relation)?/,
     )
     if (diagnostic) throw Error(diagnostic[0])
-  } else if (output.status !== 0) throw Error('Docker Compose failed during ' + cmd[0])
-  return config
+  } else if (output.status !== 0)
+    throw dockerError('Docker Compose failed during ' + cmd[0], output, env)
+  return { config, stdout: output.stdout }
 }
 
 async function exclusive(home: string, operation: () => void | Promise<void>) {
@@ -97,10 +99,11 @@ function openChat(home: string) {
   if (process.platform !== 'darwin' || process.env.MYRMIVO_NO_BROWSER === '1') return
   const token = parseEnv(readFileSync(join(home, '.env'), 'utf8')).MYRMIVO_OWNER_TOKEN
   if (!token || !/^[0-9a-f]{64}$/.test(token)) throw Error('Missing local owner token')
-  execFileSync('open', ['http://127.0.0.1:17891/#' + token])
+  if (spawnSync('open', ['http://127.0.0.1:17891/#' + token], { stdio: 'ignore' }).status !== 0)
+    throw Error('Could not open the chat in your browser.')
 }
 
-async function ready(token?: string) {
+async function ready(home: string, directory: string, token?: string) {
   const origin = 'http://127.0.0.1:17891'
   for (let i = 0; i < 60; i++) {
     const backend = await health(token)
@@ -135,7 +138,8 @@ async function ready(token?: string) {
     }
     await delay(250)
   }
-  throw Error('Backend or Web failed to become ready')
+  const { stdout: running } = compose(home, ['ps', '--services', '--status', 'running'], directory)
+  throw await readinessError(running)
 }
 
 export async function managedStart(...args: Parameters<typeof start>) {
@@ -164,13 +168,13 @@ async function start(
   reconnect = false,
 ) {
   const { home } = installation()
-  execFileSync('docker', ['compose', 'version'], { stdio: 'ignore' })
+  checkDocker()
   const status = await control('status', undefined, release.previous)
   const running = status.state !== 'unreachable'
   if (!running || !('codex' in status && status.codex)) await checkMcpPort()
   const upgrade = release.previous && release.previous !== release.version
   const manifest = readFileSync(join(release.target, 'compose.yaml'), 'utf8')
-  const settings = compose(home, ['config', '--quiet'], release.target)
+  const { config: settings } = compose(home, ['config', '--quiet'], release.target)
   const dev = manifest.match(/image: (myrmivo-dev:local)\s/)
 
   const store = storage(home)
@@ -200,9 +204,10 @@ async function start(
   if (dev) {
     if (!manifest.includes('    image: myrmivo-web-dev:local\n'))
       throw Error('Missing development Web image')
-    execFileSync('docker', ['image', 'inspect', dev[1], 'myrmivo-web-dev:local'], {
-      stdio: 'ignore',
+    const inspect = spawnSync('docker', ['image', 'inspect', dev[1], 'myrmivo-web-dev:local'], {
+      encoding: 'utf8',
     })
+    if (inspect.status !== 0) throw dockerError('Cannot inspect development images', inspect)
   } else if (next) {
     try {
       directory = prepare(next)
@@ -229,13 +234,14 @@ async function start(
     if (!live) install()
     try {
       up(directory)
-      await ready(settings.MYRMIVO_CONNECTOR_TOKEN)
+      await ready(home, directory, settings.MYRMIVO_CONNECTOR_TOKEN)
     } catch (error) {
       const fallback = prior?.current ?? base
       if (next && fallback && !same(next, fallback)) {
         console.error('Update failed. Restoring previous Myrmivo images.')
-        up(prepare(fallback))
-        await ready(settings.MYRMIVO_CONNECTOR_TOKEN)
+        directory = prepare(fallback)
+        up(directory)
+        await ready(home, directory, settings.MYRMIVO_CONNECTOR_TOKEN)
         store.save({ ...prior, current: fallback, rejected: next })
         return
       } else {
