@@ -19,7 +19,7 @@ import { installation } from '../../ipc/home.js'
 import { control } from '../../ipc/client.js'
 
 import { bundled, image, same, select, services, storage, type Images } from './images.js'
-import { checkDocker, dockerError, readinessError } from './docker.js'
+import { checkDocker, dockerError, readinessError, stoppedContainers } from './docker.js'
 import { pullApp } from './pull.js'
 import type { stage } from './versions.js'
 
@@ -59,7 +59,7 @@ function compose(home: string, cmd: string[], directory = join(home, 'current'))
     const diagnostic = (output.stdout + '\n' + output.stderr).match(
       /database migration failed(?: version=\d+)?(?: SQLSTATE=[A-Z0-9]{5})?(?: duplicate relation)?/,
     )
-    if (diagnostic) throw Error(diagnostic[0])
+    return { config, stdout: diagnostic?.[0] }
   } else if (output.status !== 0)
     throw dockerError('Docker Compose failed during ' + cmd[0], output, env)
   return { config, stdout: output.stdout }
@@ -103,6 +103,10 @@ function openChat(home: string) {
     throw Error('Could not open the chat in your browser.')
 }
 
+function runningServices(home: string, directory: string) {
+  return compose(home, ['ps', '--services', '--status', 'running'], directory).stdout || ''
+}
+
 async function ready(home: string, directory: string, token?: string) {
   const origin = 'http://127.0.0.1:17891'
   for (let i = 0; i < 60; i++) {
@@ -138,8 +142,7 @@ async function ready(home: string, directory: string, token?: string) {
     }
     await delay(250)
   }
-  const { stdout: running } = compose(home, ['ps', '--services', '--status', 'running'], directory)
-  throw await readinessError(running)
+  throw await readinessError(runningServices(home, directory))
 }
 
 export async function managedStart(...args: Parameters<typeof start>) {
@@ -228,24 +231,39 @@ async function start(
     status.backend !== 'installation_mismatch' &&
     (await health(settings.MYRMIVO_CONNECTOR_TOKEN)) === 'connected'
   if (!live && running) await control('stop', undefined, release.previous)
-  const up = (dir: string) => compose(home, ['up', '-d', '--wait'], dir)
+  async function up(dir: string) {
+    try {
+      compose(home, ['up', '-d', '--wait'], dir)
+    } catch (error) {
+      // --wait can fail before the host readiness probes start.
+      let running: string
+      try {
+        running = runningServices(home, dir)
+      } catch {
+        throw error
+      }
+      const stopped = stoppedContainers(running)
+      if (stopped && error instanceof Error) error.message += '\n' + stopped.message
+      throw error
+    }
+    await ready(home, dir, settings.MYRMIVO_CONNECTOR_TOKEN)
+  }
   async function apply() {
     release.activate()
     if (!live) install()
     try {
-      up(directory)
-      await ready(home, directory, settings.MYRMIVO_CONNECTOR_TOKEN)
+      await up(directory)
     } catch (error) {
       const fallback = prior?.current ?? base
       if (next && fallback && !same(next, fallback)) {
         console.error('Update failed. Restoring previous Myrmivo images.')
         directory = prepare(fallback)
-        up(directory)
-        await ready(home, directory, settings.MYRMIVO_CONNECTOR_TOKEN)
+        await up(directory)
         store.save({ ...prior, current: fallback, rejected: next })
         return
       } else {
-        compose(home, ['logs', '--since', '1m', '--tail', '5', 'app'])
+        const { stdout: migration } = compose(home, ['logs', '--since', '1m', '--tail', '5', 'app'])
+        if (migration && error instanceof Error) error.message += '\n' + migration
         throw error
       }
     }

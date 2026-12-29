@@ -1,5 +1,6 @@
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
 import { createConnection } from 'node:net'
+import { stripVTControlCharacters } from 'node:util'
 
 export function dockerError(message: string, result: SpawnSyncReturns<string>, env = process.env) {
   const code = (result.error as NodeJS.ErrnoException | undefined)?.code
@@ -7,14 +8,21 @@ export function dockerError(message: string, result: SpawnSyncReturns<string>, e
     return Error(
       'Docker CLI not found in PATH. Install Docker or add docker to PATH, then run docker --version.',
     )
-  let detail = (result.stderr || '').trim()
-  for (const [key, value] of Object.entries(env))
-    if (value && /token|password|secret|auth_config/i.test(key))
-      detail = detail.replaceAll(value, '[redacted]')
-  detail = detail
-    .replace(/https?:\/\/\S+/gi, '[URL redacted]')
-    .replace(/\b[a-f0-9]{64}\b/gi, '[redacted]')
-    .replace(/((?:token|password|secret)["']?\s*[:=]\s*|bearer\s+).+/gi, '$1[redacted]')
+  let detail = stripVTControlCharacters(result.stderr || '')
+    .trim()
+    .replace(/\b(?!unix:)[a-z][a-z0-9+.-]{0,31}:\/\/\S+/gi, '[URL redacted]')
+    .replace(/[a-f0-9]{64,}/gi, '[redacted]')
+    .replace(
+      /(?:authorization|token|password|secret|api[_-]?key|auth)["']?[ \t]*[:=][^\r\n]*|(?:--(?:[\w-]{0,64}token|password)|bearer|basic)[ \t]+[^\r\n]*/gi,
+      '[redacted]',
+    )
+  // A shorter credential can be a prefix of another one.
+  const secrets = Object.entries(env)
+    .filter(([key]) => /token|password|secret|auth_config|api_?key/i.test(key))
+    .map(([, value]) => value || '')
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+  for (const secret of secrets) detail = detail.replaceAll(secret, '[redacted]')
   const status = result.status === null ? code || result.signal : 'exit code ' + result.status
   return Error(message + ' (' + status + ')' + (detail ? '\n' + detail : ''))
 }
@@ -30,6 +38,10 @@ export function checkDocker() {
         'Apple Silicon: "cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins"]\n' +
         'Intel: "cliPluginsExtraDirs": ["/usr/local/lib/docker/cli-plugins"]',
       compose,
+    )
+  if (/^(?:docker[- ]compose version )?v?1\./i.test(compose.stdout.trim()))
+    throw Error(
+      'Docker Compose v1 is unsupported. Install the Compose v2 plugin and run docker compose version.',
     )
   const info = spawnSync('docker', ['info'], options)
   if (info.status !== 0)
@@ -52,7 +64,7 @@ function hostReachable() {
   })
 }
 
-export async function readinessError(running: string, reachable = hostReachable) {
+export function stoppedContainers(running: string) {
   const services = running.trim().split(/\s+/)
   const missing = ['app', 'web', 'db'].filter((name) => !services.includes(name))
   if (missing.length)
@@ -61,6 +73,11 @@ export async function readinessError(running: string, reachable = hostReachable)
         missing.join(', ') +
         '. Check docker ps -a and docker logs <container>.',
     )
+}
+
+export async function readinessError(running: string, reachable = hostReachable) {
+  const stopped = stoppedContainers(running)
+  if (stopped) return stopped
   if (await reachable())
     return Error(
       'Backend or Web failed to become ready. Port 17891 accepts connections. Check the app and web container logs.',

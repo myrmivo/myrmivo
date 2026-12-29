@@ -1,9 +1,10 @@
+import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { checkDocker, readinessError } from '../src/cli/setup/docker.ts'
+import { checkDocker, dockerError, readinessError } from '../src/cli/setup/docker.ts'
 
 function fixture(t, script) {
   const path = mkdtempSync(join(tmpdir(), 'myrmivo-docker-'))
@@ -67,4 +68,62 @@ test('other contexts do not suggest Colima', async (t) => {
 })
 test('reachable port with failed HTTP checks', async () => {
   assert.match((await readinessError(all, async () => true)).message, /accepts connections/)
+})
+
+test('Docker errors redact overlapping secrets, credentials and token URLs', () => {
+  const stderr = [
+    'registry refused access',
+    'prefix-private',
+    '--token dummy',
+    'Authorization: Basic dummy',
+    'wss://example.test/#dummy',
+    'https://example.test/?access_token=dummy',
+    'Bearer dummy',
+    'x' + 'a'.repeat(64) + '_suffix',
+    'to\x1b[31mken=dummy',
+  ].join('\n')
+  const error = dockerError(
+    'pull failed',
+    { status: 1, stderr },
+    {
+      FIRST_TOKEN: 'prefix',
+      SECOND_TOKEN: 'prefix-private',
+    },
+  )
+  assert.match(error.message, /registry refused access/)
+  assert.doesNotMatch(error.message, /dummy|private|example\.test|a{64}/)
+})
+
+test('failed compose up reports stopped services and keeps sanitized Docker diagnostics', (t) => {
+  fixture(
+    t,
+    `case " $* " in
+    *" up "*) echo "container exited $MYRMIVO_OWNER_TOKEN" >&2
+              echo "http://127.0.0.1:17891/#$MYRMIVO_CONNECTOR_TOKEN" >&2
+              exit 23 ;;
+    *" ps --services --status running "*) echo "db web" ;;
+    *" logs "*) echo "database migration failed version=8 SQLSTATE=42701 $MYRMIVO_DB_PASSWORD" ;;
+  esac`,
+  )
+  const home = join(process.env.PATH, 'home')
+  const result = spawnSync(process.execPath, ['client/dist/cli.mjs'], {
+    env: {
+      ...process.env,
+      MYRMIVO_HOME: home,
+      MYRMIVO_TEST_COMPOSE: '1',
+      MYRMIVO_TEST_MCP_PORT: '0',
+    },
+    encoding: 'utf8',
+  })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /exit code 23/)
+  assert.match(result.stderr, /container exited/)
+  assert.match(result.stderr, /not running: app/)
+  assert.match(result.stderr, /database migration failed version=8 SQLSTATE=42701/)
+  assert.doesNotMatch(result.stdout + result.stderr, /127\.0\.0\.1|[a-f0-9]{64}/)
+})
+
+test('a legacy Compose wrapper can exit successfully without supporting v2', (t) => {
+  fixture(t, 'echo "docker-compose version 1.29.2, build 5becea4c"')
+  assert.throws(checkDocker, /v1 is unsupported.*Compose v2/)
 })
