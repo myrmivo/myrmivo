@@ -1,3 +1,4 @@
+import { dockerError } from './docker.ts'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -21,15 +22,15 @@ export function pullApp(cwd: string, env: NodeJS.ProcessEnv, args: string[], man
   if (first.status === 0) return
   const image = first.status && retryImage(manifest, first.stderr || '', args.at(-1))
   if (!image) {
-    if (first.stderr) process.stderr.write(first.stderr)
-    throw Error('Docker Compose failed during pull')
+    throw dockerError('Docker Compose failed during pull', first, env)
   }
 
   // Resolve the effective context before isolating registry credentials. Keep Compose
   // and all other images on the user's original config, including plugin discovery.
   const context = spawnSync('docker', ['context', 'show'], options)
   const currentContext = context.stdout?.trim()
-  if (context.status !== 0 || !currentContext) throw Error('Cannot determine active Docker context')
+  if (context.status !== 0 || !currentContext)
+    throw dockerError('Cannot determine active Docker context', context, env)
   const original = resolve(cwd, env.DOCKER_CONFIG || join(env.HOME || homedir(), '.docker'))
   const dir = mkdtempSync(join(tmpdir(), 'myrmivo-pull-'))
   try {
@@ -49,9 +50,9 @@ export function pullApp(cwd: string, env: NodeJS.ProcessEnv, args: string[], man
     const retry = spawnSync('docker', ['pull', image], {
       ...options,
       env: isolated,
-      stdio: ['ignore', 'ignore', 'inherit'],
+      stdio: ['ignore', 'ignore', 'pipe'],
     })
-    if (retry.status !== 0) throw Error('Anonymous Myrmivo image pull failed')
+    if (retry.status !== 0) throw dockerError('Anonymous Myrmivo image pull failed', retry, env)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
